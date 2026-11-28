@@ -57,7 +57,7 @@ function myFunction() {
             {{ record.sort }}
         </td>
         <td>
-            {{ record.recorddate|datetime('date') }}
+            <time datetime="{{ record.recorddate.isoformat() }}" style="white-space:nowrap">{{ record.recorddate|datetime('date') }}<br>{{ record.recorddate|datetime('timefull') }}</time>
         </td>
         <td>
             {{ record.author.surname }} {{ record.author.name[0] }}.

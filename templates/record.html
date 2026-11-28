@@ -18,6 +18,7 @@
 <script type="text/javascript" src="/static/scripts/nicEdit.js"></script>
 <link rel="stylesheet" href="/static/css/legacy-editor.css">
 <script src="/static/scripts/legacy-editor.js"></script>
+<script src="/static/scripts/record-list.js"></script>
 
 {% endblock %}
 
@@ -103,31 +104,7 @@
 
 
 <script>
-    {% if isnew == 'new' %}
-    var leftframe = parent.document.getElementById('leftframe');
-    if (leftframe) leftframe.src += '';
-    {% endif %}
-    {% if isnew in ['saved'] %}
-    var leftframe = parent.document.getElementById('leftframe');
-    if (leftframe) {
-    var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
-    var recordRow = innerDoc.getElementById('rline{{ record.id }}');
-    if (recordRow) recordRow.innerHTML =
-        `<td>
-            <a href="/record/{{ record.id }}" id="a{{ record.id }}"  target='right'></a>
-            {{ record.title }}
-        </td>
-        <td>
-            {{ record.recorddate|datetime('date') }}
-        </td>
-        <td>
-            {{ record.author.surname }} {{ record.author.name[0] }}.
-        </td>`;
-    }
-
-    {% endif %}
-
-    selectrow({{ record.id }});
+    updateRecordList({{ record.id }}, {{ (isnew in ['new', 'saved'])|tojson }});
 
     function attach() {
         var fileinput = document.getElementById('file');

@@ -4,6 +4,7 @@
 {% block body_attrs %} onload="reloadleft();" {% endblock %}
 
 {% block style %}
+<script src="/static/scripts/record-list.js"></script>
     <style>
         * {
             box-sizing: border-box;
@@ -205,32 +206,7 @@
 
 
 function reloadleft(){
-    var leftframe = parent.document.getElementById('leftframe');
-    if (!leftframe) return;
-    var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
-    
-    if ({{ record.id }} != 0) {
-        var target = innerDoc.getElementById('rline{{ record.id }}');
-            if (target) { 
-                target.innerHTML = `<td>
-                   <a href="/record/{{ record.id }}" id="a{{ record.id }}"  target='right'></a>
-                     {{ record.title|js_html }}
-                   </td>
-                   <td>
-                     {{ record.recorddate|datetime('date') }}
-                   </td>
-                   <td>
-                     {% if record.author is defined %}
-                     {{ record.author.surname|js_html }} {{ record.author.name[0]|js_html }}.
-                     {% endif %}
-                   </td>`;
-                setTimeout(function() {selectrow({{ record.id }});}, 
-                           500);
-                    }
-            else {
-                leftframe.contentWindow.location.reload();
-              }
-    }
+    updateRecordList({{ record.id }}, true);
 }
 
     function selectrow(rid) {

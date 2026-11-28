@@ -77,13 +77,18 @@ def test_blank_consultation_saves_safe_rich_text(client, patient):
     path = f'/filltemplate/{template.id}/{patient.id}'
     page = client.get(path).get_data(as_text=True)
     assert 'nicEdit.js' in page and 'initLegacyEditors' in page
+    assert '<h2>' not in page and 'id="save">Сохранить</button>' in page
+    assert 'Отправить' not in page
     content = '<p><b>Консультация</b> <font size="4" color="#123456">Текст</font></p><img src="x" onerror="evil()">'
     response = client.post(path, data={'csrf_token':token,'contents':content,
-        'year':'2026','month':'11','day':'28','hour':'12','minute':'30'})
+        'record_date':'2026-11-28','record_time':'12:30'})
     assert response.status_code == 302
     record = e.Record.select().order_by(e.Record.id.desc()).get()
     assert '<b>Консультация</b>' in record.html
     assert 'size="4"' in record.html and 'color="#123456"' in record.html
     assert 'onerror' not in record.html
     assert record.recorddate == e.dt(2026,11,28,12,30)
-    assert 'm=html' in response.location
+    assert 'm=view' in response.location
+    saved_page = client.get(response.location).get_data(as_text=True)
+    assert 'id="save"' not in saved_page
+    assert e.Record.select().where(e.Record.patient == patient).count() == 1

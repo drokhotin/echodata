@@ -44,17 +44,17 @@ Additional findings:
 
 The current supplied form compiles unchanged: its duplicate code was already corrected in Downloads. The bundled conversion copy corrects only C279 to 1 and validates all 325 active rows; RA coefficients were already 1. These requested configuration assets are included under `defaults/`, with repeatable initialization that preserves existing mappings and user edits. Original Downloads files and patient reports are untouched. Existing stored forms must be rebuilt explicitly to receive generator changes.
 
-The blank legacy consultation now starts with a rich-text editor. Local toolbar assets and responsive wrapping fix missing controls. Admin-only pages provide persistent PACS settings and account creation, with validation, CSRF protection and role checks.
+The blank legacy consultation starts with a rich-text editor, no repeated heading and a single Save action. Consultation date/time inputs are honored, record lists display time and sort by full timestamp with a stable ID tie-breaker, and saving refreshes list order. Local toolbar assets and responsive wrapping fix missing controls. Admin-only pages provide persistent PACS settings and account creation, with validation, CSRF protection and role checks.
 
 ## Verification actually performed
 
-- 99 automated tests passed; the delivered results are recorded in `VALIDATION.txt`.
+- 101 automated tests passed; the delivered results are recorded in `VALIDATION.txt`.
 - Tests cover login, authentication gaps, session expiry/revocation, account restrictions, CSRF, local redirects, rate limits, record ownership, rollback of failed saves, upload preservation, Latin/Cyrillic prefill confirmation, cross-patient rejection, DICOM mapping/transport, and JavaScript calculations.
 - Python dependency audit: 58 pinned dependencies, zero known vulnerabilities reported after upgrading the package flagged in the initial scan. This is an advisory-database result, not proof that dependencies are vulnerability-free.
 - Docker Compose v5.8.1 accepted the configuration with `config --quiet`. Its downloaded validator binary was checked against the official SHA-256 checksum. Shell scripts passed `sh -n`.
 - A headless browser successfully logged into the synthetic local instance and loaded patient list, settings, template list, conversion settings, profile and the full generated report form (HTTP 200).
 - The follow-up headless Chrome check completed successfully: it populated the hidden imported RA-area field, confirmed all three aliases held 41.8, saved the report, reopened/reloaded it, and opened the print view. The print view showed 41.8 cm² and produced a 51,700-byte PDF. No JavaScript page errors were recorded in the completed run. The print view was visually inspected. This run also found and fixed a null-frame navigation error when the report is opened outside the normal split-screen layout. Results are recorded in `BROWSER_CHECK.json`. This checks the synthetic report workflow, not every clinical form field or physical printer.
-- Browser checks also verified rich-text consultation creation/save/reopen, all 24 toolbar controls at 900px and 420px widths, settings navigation, account creation and login, and denial of admin pages to an ordinary user. No JavaScript errors occurred. See `BROWSER_DEFAULTS_CHECK.json`.
+- Browser checks also verified rich-text consultation creation/save/reopen, all 24 toolbar controls at 900px and 420px widths, settings navigation, account creation and login, and denial of admin pages to an ordinary user. No JavaScript errors occurred. See `BROWSER_DEFAULTS_CHECK.json`. Subsequent single-save/date-time browser checks are recorded in `BROWSER_RECORD_FLOW_CHECK.json`.
 - No Docker Engine was installed on the task machine. Actual image build, MariaDB container startup, volume permissions, restart/restore smoke tests and the included GitHub Actions workflow have not run here.
 - No real PACS connection or production database migration was performed. Only mocked DICOM transport and synthetic local patient records were used.
 

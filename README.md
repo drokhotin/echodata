@@ -36,7 +36,7 @@ docker compose up -d --build --wait
 
 ## Configure the reports
 
-Startup installs the bundled echo form, corrected DICOM conversion workbook, and “Консультация (пустой бланк)” under “Шаблоны (старые)”. The consultation opens with a rich-text editor. Defaults install once and preserve later edits/deletions; an existing mapping is never replaced. See `defaults/README.md` for provenance.
+Startup installs the bundled echo form, corrected DICOM conversion workbook, and “Консультация (пустой бланк)” under “Шаблоны (старые)”. The consultation opens directly with a rich-text editor and one “Сохранить” action, then displays the saved report. Patient record lists show date and time, newest first, and reorder after a time edit. Defaults install once and preserve later edits/deletions; an existing mapping is never replaced. See `defaults/README.md` for provenance.
 
 1. Log in as administrator and open **Настройки → Настройки DICOM** to configure the PACS.
 2. Use **Формы (новые)** or **DICOM конвертер** to upload replacement workbooks when needed.

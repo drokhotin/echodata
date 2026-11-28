@@ -1165,11 +1165,11 @@ def patient(id):
     if sortsin!=['']:
         records = (Record.select().where((Record.patient==id) &
                    (Record.sort << sortsin) & ~(Record.sort << sortsout))
-                   .order_by(Record.recorddate.desc()))
+                   .order_by(Record.recorddate.desc(), Record.id.desc()))
     else:
         records = (Record.select().where((Record.patient==id) &
                    ~(Record.sort << sortsout))
-                   .order_by(Record.recorddate.desc()))
+                   .order_by(Record.recorddate.desc(), Record.id.desc()))
 
 
 
@@ -1183,7 +1183,7 @@ def records(id):
     patient = Patient.get(id=id)
     wards = Status.select().where((Status.patient==id) & (Status.status=='admitted'))
     if len(patient.records)>0:
-        rid=patient.records.order_by(Record.recorddate)[-1].id
+        rid=patient.records.order_by(Record.recorddate.desc(), Record.id.desc()).first().id
     else:
         rid=0
     return render_template('records-bi.html', patient=patient, wards=wards, rid=rid)
@@ -1762,16 +1762,15 @@ def filltemplate(tid=0, pid=0):
     if template.contents.strip() == '$RTE':
         if request.method == 'POST':
             try:
-                recorddate = dt(*(int(request.form.get(key, default)) for key, default in
-                    [('year', dt.now().year), ('month', dt.now().month), ('day', dt.now().day),
-                     ('hour', dt.now().hour), ('minute', dt.now().minute)]))
+                recorddate = dt.strptime(request.form['record_date'] + ' ' + request.form['record_time'],
+                                         '%Y-%m-%d %H:%M')
             except (ValueError, TypeError):
                 abort(400, 'Некорректная дата консультации')
             content = clean_report_html(request.form.get('contents', ''))
             rec = Record.create(patient=patient, title=template.title, sort=template.sort,
                 html=content, contents=html2text.html2text(content), data='{}',
                 recorddate=recorddate, created=dt.now(), modified=dt.now(), author=g.doctor)
-            return redirect(url_for('record', rid=rec.id, m='html', n='new'))
+            return redirect(url_for('record', rid=rec.id, m='view', n='new'))
         return render_template('filltemplate.html', richtext=True, patient=patient, template=template,
             date_form=date_form(dt.now(), 1, 1), time_form=time_form(dt.now()))
     if request.method == 'POST' and template.sort=='JSON':       # новая запись JSON JSON (POST)
@@ -1986,7 +1985,10 @@ def templatedata_to_record(datastring):  # text, date, datarecords
     day = int(yn(data, 'day', dt.now().day))
     hour = int(yn(data, 'hour', dt.now().hour))
     minute = int(yn(data, 'minute', dt.now().minute))
-    date = dt(year=year, month=month, day=day, hour=hour, minute=minute)
+    if 'record_date' in data or 'record_time' in data:
+        date = dt.strptime(data.get('record_date', '') + ' ' + data.get('record_time', ''), '%Y-%m-%d %H:%M')
+    else:
+        date = dt(year=year, month=month, day=day, hour=hour, minute=minute)
 
     record = {}
     record['contents'] = formatted_results

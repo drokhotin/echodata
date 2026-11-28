@@ -1,0 +1,12 @@
+{
+  "oneSavePerConsultation": true,
+  "noIntermediateHeading": true,
+  "displayedTimes": [
+    "09:15",
+    "15:30",
+    "18:00"
+  ],
+  "sortedByDatetime": true,
+  "reorderedAfterTimeEdit": true,
+  "errors": []
+}
