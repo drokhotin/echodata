@@ -1,0 +1,5 @@
+<input type="file" name="file" id="file" hidden
+       onchange="document.getElementById('attachment-name').textContent = this.files.length ? this.files[0].name : '';">
+<button class="w3-button w3-teal" type="button" id="attach" aria-controls="file"
+        onclick="document.getElementById('file').click()">Прикрепить файл</button>
+<span id="attachment-name" role="status" style="overflow-wrap:anywhere"></span>

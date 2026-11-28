@@ -39,10 +39,9 @@
 <form method="post" enctype="multipart/form-data">
 
 {% if mode in ['markup', 'html'] %}
-    <input type="file" name='file'  id='file' style='display:none;' onchange="listAttachments()">
     <input type='text' name='title' value='{{ record.title }}'> |
     <input type='text' name='sort' value='{{ record.sort }}'> |
-    {{ date_form|safe }} | {{ time_form|safe }} | <span onclick="attach()" id='attach'>файл</span>
+    {{ date_form|safe }} | {{ time_form|safe }} | {% include 'attachment_input.html' %}
 {% else %}
     [ {{ record.patient.surname }} {{ record.patient.name }} ]
     [ {{ record.title }} | {{ record.sort }} ] |
@@ -105,27 +104,6 @@
 
 <script>
     updateRecordList({{ record.id }}, {{ (isnew in ['new', 'saved'])|tojson }});
-
-    function attach() {
-        var fileinput = document.getElementById('file');
-        fileinput.click();
-    }
-
-    function listAttachments() {
-        var attach = document.getElementById('attach');
-        var fileinput = document.getElementById('file');
-        var txt='файлы: '
-        if ('files' in fileinput) {
-            if (fileinput.files.length > 0) {
-                for (var i = 0; i < fileinput.files.length; i++) {
-                    var file = fileinput.files[i];
-                    txt += file.name + ' (';
-                    txt += fileinput.files[i].size/1000 + ' kb) ';
-                }
-            }
-        }
-        attach.innerHTML=txt;
-    }
 
     function loadattachment(aid=0) {
         var div = document.getElementById('contents');

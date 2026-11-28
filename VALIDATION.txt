@@ -1,6 +1,6 @@
 Validation performed locally
 
-Automated regression suite: 101 passed (12.37 seconds), no skips.
+Automated regression suite: 104 passed (14.01 seconds), no skips.
 Python compilation: passed.
 Git diff whitespace validation: passed.
 Shell syntax (install/start/backup): passed.
@@ -18,3 +18,5 @@ Runtime package versions: Flask 3.1.3, Werkzeug 3.1.9, cryptography 50.0.2.
 Defaults/admin browser check: rich-text consultation creation, save/reopen formatting, all 24 toolbar controls visible at 900px and 420px, default workbook links, admin navigation, new user creation/login and non-admin denials passed. No JavaScript page errors. See BROWSER_DEFAULTS_CHECK.json.
 
 Consultation/record-list browser check: one save per record, no intermediate heading, displayed times, descending timestamp order and automatic reordering after editing time passed with no JavaScript errors. See BROWSER_RECORD_FLOW_CHECK.json.
+
+Attachment browser check: initial/edit upload buttons visible; picker opens; filename displayed; consultation and attachment saved with one click; downloaded bytes match. No JavaScript errors. See BROWSER_ATTACHMENT_CHECK.json.

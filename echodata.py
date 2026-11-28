@@ -1281,13 +1281,6 @@ def record(rid):
                                request.form.get('record_time', "22:22")])
         recorddate = dt.strptime(date_str, "%Y-%m-%d %H:%M")                             # echodata 4.0
 
-        if 'file' in request.files:
-            file = request.files['file']
-            if file.filename != '' and file and allowed_file(file.filename):
-                filename = unique_secure_filename(file.filename, rid)
-                file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
-                Attachment.create(extension=filename.split('.')[-1], filename=filename, record=record)
-
         if mode=='markup':
             html = markdn(contents)
             plain = contents
@@ -1313,6 +1306,7 @@ def record(rid):
             record.recorddate=recorddate
             record.version += 1
             record.save()
+            save_record_attachment(record)
         mode = 'view'
         isnew = 'saved'
 
@@ -1770,6 +1764,7 @@ def filltemplate(tid=0, pid=0):
             rec = Record.create(patient=patient, title=template.title, sort=template.sort,
                 html=content, contents=html2text.html2text(content), data='{}',
                 recorddate=recorddate, created=dt.now(), modified=dt.now(), author=g.doctor)
+            save_record_attachment(rec)
             return redirect(url_for('record', rid=rec.id, m='view', n='new'))
         return render_template('filltemplate.html', richtext=True, patient=patient, template=template,
             date_form=date_form(dt.now(), 1, 1), time_form=time_form(dt.now()))
@@ -2263,6 +2258,23 @@ def lostpassword():
 def allowed_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def save_record_attachment(record):
+    file = request.files.get('file')
+    if file is None or not file.filename:
+        return
+    if not allowed_file(file.filename):
+        abort(400, 'Этот тип файла не поддерживается.')
+    filename = unique_secure_filename(file.filename, record.id)
+    path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+    try:
+        file.save(path)
+        return Attachment.create(extension=filename.rsplit('.', 1)[-1], filename=filename, record=record)
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
 
 @app.route('/upload', methods=['GET', 'POST'])
 @admin_required

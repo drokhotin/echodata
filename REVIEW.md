@@ -48,7 +48,7 @@ The blank legacy consultation starts with a rich-text editor, no repeated headin
 
 ## Verification actually performed
 
-- 101 automated tests passed; the delivered results are recorded in `VALIDATION.txt`.
+- 104 automated tests passed; the delivered results are recorded in `VALIDATION.txt`.
 - Tests cover login, authentication gaps, session expiry/revocation, account restrictions, CSRF, local redirects, rate limits, record ownership, rollback of failed saves, upload preservation, Latin/Cyrillic prefill confirmation, cross-patient rejection, DICOM mapping/transport, and JavaScript calculations.
 - Python dependency audit: 58 pinned dependencies, zero known vulnerabilities reported after upgrading the package flagged in the initial scan. This is an advisory-database result, not proof that dependencies are vulnerability-free.
 - Docker Compose v5.8.1 accepted the configuration with `config --quiet`. Its downloaded validator binary was checked against the official SHA-256 checksum. Shell scripts passed `sh -n`.
@@ -77,3 +77,5 @@ The blank legacy consultation starts with a rich-text editor, no repeated headin
 - [Docker Compose production deployment](https://docs.docker.com/compose/how-tos/production/)
 - [pynetdicom association/C-GET API](https://pydicom.github.io/pynetdicom/stable/reference/generated/pynetdicom.association.Association.html)
 - [DOMPurify releases](https://github.com/cure53/DOMPurify/releases)
+
+Attachment update: a visible file-picker button is available in the initial consultation and existing-record editors. Browser verification covered selecting a file before saving, one combined save, filename display, and an exact-content download. Regression tests cover initial/edit uploads and rollback for an unsupported file type. See BROWSER_ATTACHMENT_CHECK.json.

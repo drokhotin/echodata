@@ -18,13 +18,14 @@
 
 <div class="w3-container">
 
-<form method="post">
+<form method="post" enctype="multipart/form-data">
 
 <hr>
 Дата: {{ date_form|safe }} &nbsp;&nbsp;
 Время: {{ time_form|safe }} <hr>
 
 {% if richtext %}
+<p>{% include 'attachment_input.html' %}</p>
 <textarea name="contents" id="contents" style="width:100%;height:22em" aria-label="Текст консультации"></textarea>
 <script>bkLib.onDomLoaded(function () { initLegacyEditors(); });</script>
 {% else %}
