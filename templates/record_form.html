@@ -1,6 +1,6 @@
 {% extends "basic-0.html" %}
 
-{% block title %}Эходата 3.0: {{ record.title }} ({{ patient.surname }}) {% endblock %}
+{% block title %}{{ app_title }}: {{ record.title }} ({{ patient.surname }}) {% endblock %}
 {% block body_attrs %} onload="reloadleft();" {% endblock %}
 
 {% block style %}

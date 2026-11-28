@@ -30,7 +30,7 @@
 
 <div class="Top">
 <nav><ul>
-     <li> <a href="/index" {% if 'index' == active_page %} class="active"{% endif %}>Эходата 3.0</a> </li>
+     <li> <a href="/index" {% if 'index' == active_page %} class="active"{% endif %}>{{ app_title }}</a> </li>
 
         {% for href, id, caption in navigation_bar %}
     <li>        <a {% if id == active_page %} class="active"{% endif %}

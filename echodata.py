@@ -40,6 +40,7 @@ from hashlib import sha256
 
 from flask import abort, flash
 from settings import configure, secret
+from version import APP_VERSION, APP_TITLE
 from security import hash_password, check_password, safe_next, install_security, is_admin
 from dicom_mapping import MappingError, load_mapping
 from dicom_settings import KEYS as DICOM_SETTING_KEYS, validate_connection
@@ -77,6 +78,7 @@ if isinstance(db, SqliteDatabase):
     db.pragma('foreign_keys', 1, permanent=True)
     db.pragma('journal_mode', 'wal', permanent=True)
 app.jinja_env.globals['hasattr'] = hasattr
+app.jinja_env.globals.update(app_version=APP_VERSION, app_title=APP_TITLE)
 
 app.config.update(
 	MAIL_SERVER=os.getenv("MAIL_SERVER", 'smtp.gmail.com'),

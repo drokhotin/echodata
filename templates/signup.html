@@ -1,7 +1,7 @@
 {% extends "basic.html" %}
 {% set active_page = "profile" %}
 
-{% block title %}Эходата 3.0: добавление нового пользователя {% endblock %}
+{% block title %}{{ app_title }}: добавление нового пользователя {% endblock %}
 {% block head %}
     {{ super() }}
 
@@ -20,7 +20,7 @@ function validateForm() {
 }
 </script>
 
-<h1>Эходата 3.0</h1>
+<h1>{{ app_title }}</h1>
 
 <h3>Регистрация нового пользователя </h3>
 <form name='entrance' onsubmit="return validateForm();" method="post">

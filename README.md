@@ -1,4 +1,4 @@
-# Echodata: clinic deployment and safety improvements
+# Эходата 4.1
 
 This version builds on upstream commit `a905d0b` and keeps the Russian reporting interface and Excel-defined forms. It adds access controls, validated DICOM conversion, safer form calculations, and Docker Compose deployment with MariaDB. See [REVIEW.md](REVIEW.md) for the findings, verification performed, and remaining limits.
 

@@ -1,6 +1,6 @@
 Validation performed locally
 
-Automated regression suite: 104 passed (14.01 seconds), no skips.
+Automated regression suite: 104 passed (13.53 seconds), no skips.
 Python compilation: passed.
 Git diff whitespace validation: passed.
 Shell syntax (install/start/backup): passed.
@@ -20,3 +20,5 @@ Defaults/admin browser check: rich-text consultation creation, save/reopen forma
 Consultation/record-list browser check: one save per record, no intermediate heading, displayed times, descending timestamp order and automatic reordering after editing time passed with no JavaScript errors. See BROWSER_RECORD_FLOW_CHECK.json.
 
 Attachment browser check: initial/edit upload buttons visible; picker opens; filename displayed; consultation and attachment saved with one click; downloaded bytes match. No JavaScript errors. See BROWSER_ATTACHMENT_CHECK.json.
+
+Release identity: Эходата 4.1; shared application title used in 63 templates.

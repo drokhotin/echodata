@@ -28,7 +28,7 @@
 {% set active_page = active_page|default('index') -%}
 
 <div class="w3-bar w3-black" style="height:5vh">
- <a class="w3-bar-item w3-button" href="/index" {% if 'index' == active_page %} class="active"{% endif %}>Эходата 3.0</a> 
+ <a class="w3-bar-item w3-button" href="/index" {% if 'index' == active_page %} class="active"{% endif %}>{{ app_title }}</a>
         {% for href, id, caption in navigation_bar %}
           <a class="w3-bar-item w3-button {% if id == active_page %} active{% endif %}"
             href="{{ href|e }}">{{ caption|e }}</a>  
