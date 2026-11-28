@@ -1,7 +1,8 @@
 import csv
+from pathlib import Path
 
-dicom_translation_file = 'translated_terms.csv'
-siemens_translation_file = 'echo_values_russian.csv'
+dicom_translation_file = Path(__file__).parent / 'translated_terms.csv'
+siemens_translation_file = Path(__file__).parent / 'echo_values_russian.csv'
 
 # translation for echoview (siemens legacy format)
 russian={}

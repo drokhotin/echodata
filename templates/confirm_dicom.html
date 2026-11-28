@@ -1,0 +1,18 @@
+{% extends "basic.html" %}
+{% block title %}Подтверждение DICOM-исследования{% endblock %}
+{% block content %}
+<h1>Проверьте пациента и исследование</h1>
+<p>Имена в DICOM и основной базе могут отличаться, в том числе из-за транслитерации. Выберите соответствие вручную.</p>
+<table class="w3-table w3-bordered">
+  <tr><th></th><th>Основная база</th><th>DICOM</th></tr>
+  <tr><th>Имя</th><td>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</td><td>{{ metadata.patient_name }}</td></tr>
+  <tr><th>Дата рождения</th><td>{{ patient.dob.strftime('%Y-%m-%d') }}</td><td>{{ metadata.patient_birth_date }}</td></tr>
+  <tr><th>Исследование</th><td>{{ draft.template.title }}</td><td>{{ metadata.study_date }} {{ metadata.study_description }}</td></tr>
+</table>
+<p>Будет перенесено измерений: {{ values|length }}.</p>
+<form method="post">
+  <input type="hidden" name="draft" value="{{ draft.token }}">
+  <label><input type="checkbox" name="confirm_patient" value="yes" required> Это исследование выбранного пациента</label>
+  <p><button class="w3-button w3-green" type="submit">Перенести измерения</button></p>
+</form>
+{% endblock %}

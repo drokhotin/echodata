@@ -9,11 +9,11 @@
 {% block content %}
 
 <div class="w3-container">
-<p>{{ message }}</p>
+<p>{{ message }}</p><p role="alert">{{ error }}</p>
 <p>Для входа введите, пожалуйста, адрес электронной почты и пароль.</p>
 
         <form method="post">
-            <p>Адрес электронный почты:<p><input type=text name=username value={{ email }}>
+            <p>Адрес электронный почты:<p><input type=text name=username value="{{ email }}">
             <p>Пароль: <p><input type=password name=password>
             <p><input type=submit value='Войти'>
             <input type="hidden" value="{{ nexturl }}" name=nexturl>

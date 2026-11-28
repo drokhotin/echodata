@@ -1,0 +1,22 @@
+{% extends "basic-0.html" %}
+{% block title %}Настройки DICOM{% endblock %}
+{% block content %}
+<main class="w3-container" style="max-width:44em">
+<h2>Подключение к DICOM-серверу</h2>
+{% if error %}<p class="w3-panel w3-pale-red" role="alert">{{ error }}</p>{% endif %}
+{% if saved %}<p class="w3-panel w3-pale-green" role="status">Настройки сохранены и применяются к новым запросам.</p>{% endif %}
+<form method="post">
+<p><label for="dicom_server">IP-адрес или имя PACS-сервера</label>
+<input class="w3-input w3-border" id="dicom_server" name="dicom_server" value="{{ values.dicom_server }}" required maxlength="253" placeholder="192.168.31.100"></p>
+<p><label for="dicom_port">Порт DICOM</label>
+<input class="w3-input w3-border" id="dicom_port" name="dicom_port" type="number" min="1" max="65535" value="{{ values.dicom_port }}" required></p>
+<p><label for="dicom_aet">AE Title сервера (Called AE)</label>
+<input class="w3-input w3-border" id="dicom_aet" name="dicom_aet" value="{{ values.dicom_aet }}" required maxlength="16"></p>
+<p><label for="dicom_client">AE Title Эходаты (Calling AE)</label>
+<input class="w3-input w3-border" id="dicom_client" name="dicom_client" value="{{ values.dicom_client }}" required maxlength="16"></p>
+<p>На PACS разрешите соединения от этого AE Title и адреса сервера Эходаты. Для получения отчётов нужен C-GET.</p>
+<button class="w3-button w3-teal" type="submit">Сохранить</button>
+</form>
+<p><a href="{{ url_for('dicomconversion') }}">Таблица преобразования DICOM</a></p>
+</main>
+{% endblock %}

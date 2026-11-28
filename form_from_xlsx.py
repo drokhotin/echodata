@@ -2,6 +2,7 @@ import re
 import html
 import bleach
 import pandas as pd
+from formula import Expression
 
 locale='ru'
 types_of_coded_fields = ['numeric', 'logical', 'textarea', 'rte', 'text', 'select_one', 'other_starts_with',
@@ -12,12 +13,28 @@ funcs = ['SIN', 'COS', 'LOG', 'MAX', 'MIN', 'LOG', 'ABS', 'TRUNC']
 def form_from_xlsx(file_path, title, header, description):
     df = pd.read_excel(file_path, engine='openpyxl')
     df = df.fillna('')
+    required = {'code', 'type', 'parameter'}
+    if not required.issubset(df.columns):
+        raise ValueError('Missing form columns: ' + ', '.join(sorted(required - set(df.columns))))
+    for column in ['calc','logic','textarea','precision','prefix','units','choices','reference','minimum','reference_link','printable','lower','upper','upper2','upper3','upper4','lower2','lower3','lower4']:
+        if column not in df.columns:
+            df[column] = ''
+    for column in ['code', 'calc', 'logic', 'textarea']:
+        df[column] = df[column].astype(str)
     df['code'] = df['code'].str.upper()
     df['calc'] = df['calc'].str.upper()
     df['logic'] = df['logic'].str.upper()
     df['textarea'] = df['textarea'].str.upper() 
 
-    check = check_syntax(df)
+    try:
+        check = check_syntax(df)
+        for index, row in df.iterrows():
+            if row.type == 'numeric' and row.precision != '':
+                step = float(row.precision)
+                if not __import__('math').isfinite(step) or step <= 0:
+                    raise ValueError(f'Row {index+2}: precision must be a positive finite step')
+    except (ValueError, RecursionError) as error:
+        check = str(error)
     printable=''
     html=''
 
@@ -35,9 +52,7 @@ def form_from_xlsx(file_path, title, header, description):
 
 
 def extract_codes(formula):
-    import re
-    pattern = r'(?<![\'"])(?<!\w)[A-Za-z_][A-Za-z0-9_]*'
-    return [arg for arg in list(set(re.findall(pattern, formula))) if arg not in funcs]
+    return Expression(formula).references if str(formula).strip() else []
 
 def num(n):
     try:
@@ -65,7 +80,10 @@ def check_syntax(df):
 
     for index, row in df.iterrows():
         if row.code!='':
-            if extract_codes(row.code)[0]==row.code: codes.append(row.code)
+            if re.fullmatch(r'[A-Z_][A-Z0-9_]*', row.code):
+                if row.code in codes:
+                    return f'Duplicate code [{row.code}] in row {index+2}'
+                codes.append(row.code)
             else: return(f"Incorrect code [{row.code}] in line {index}!")
                 
     for index, row in df.iterrows():
@@ -765,29 +783,30 @@ def html_form_scripts(df):
  
         html.append("")
         arguments = extract_codes(formulas[variable])
-        html.append(f"function update_{variable}(i=1) {{")
-        html.append("if (i>5) { logicUpdate(); return 0; }")
+        html.append(f"function update_{variable}(visited=new Set()) {{")
+        html.append(f"if (visited.has('{variable}')) return;")
+        html.append(f"const next = new Set(visited); next.add('{variable}');")
     
         html.append("let empty = 0;")
 
         for argument in arguments:
             html.append(f"if (el_{argument}.value == '') empty = 1;")
             html.append(f"const {argument} = toNum(el_{argument}.value);")
-        html.append("if (empty && i==1){return(0)};")
+
         html.append(f"let step = parseFloat(el_{variable}.step);")
         html.append("if (isNaN(step)) step=1;")
     
         html.append(f"const result_{variable} = calc_{variable}({{{', '.join([f'{arg}: {arg}' for arg in arguments])}}});")
-        html.append(f"if (Number.isFinite(result_{variable}) & result_{variable}!=0) {{ el_{variable}.value = roundToStep(result_{variable}, step); }}")
-        html.append(f"if (result_{variable}==0) {{ el_{variable}.value = ''; }}")
-        html.append(f"if (empty && i>1) {{el_{variable}.value = '';}}; ") 
+        html.append(f"el_{variable}.value = !empty && Number.isFinite(result_{variable}) ? roundToStep(result_{variable}, step) : '';")
+
+
 #        html.append(f"if (result_{variable} == el_{variable}.value) return -1; ")
 
         html.append(f"refupdate_{variable}();")
 
         
         for dependent_variable in dependence.get(variable, []):
-            html.append(f"update_{dependent_variable}(i+1);")
+            html.append(f"update_{dependent_variable}(next);")
 
 #        for dependent_variable in dependence_logic.get(variable, []):
 #            html.append(
@@ -849,12 +868,12 @@ def html_form_scripts(df):
 
     for variable in variables:
         html.append(f"""
-    function onInput_{variable}() {{
+    function onInput_{variable}(protectedValues = new Set(['{variable}'])) {{
         refupdate_{variable}();""")
         # update dependent fields
         for dependent_variable in dependence.get(variable, []):
             html.append(f"""
-        update_{dependent_variable}();""")
+        update_{dependent_variable}(protectedValues);""")
    
     # update dependent logics (show/hide)
         consts = []
@@ -910,10 +929,12 @@ def html_form_scripts(df):
     
     html.append(f"""
     function calcInitial(i=1){{""")
+    html.append("const initial = new Set();")
+    for variable in variables:
+        html.append(f"if (el_{variable}.value !== '') initial.add('{variable}');")
     # update dependent fields
-    for dependent_variable in dependent:
-        html.append(f"""
-        if (el_{dependent_variable}.value == '') {{update_{dependent_variable}()}};""")
+    for variable in variables:
+        html.append(f"if (initial.has('{variable}')) onInput_{variable}(initial);")
     for ref_variable in referenced_variables:
         html.append(f"""
         refupdate_{ref_variable}();""")
@@ -929,46 +950,13 @@ def html_form_scripts(df):
 ## listeners
 
     for variable in variables:
-        html.append(f"el_{variable}.addEventListener('input', onInput_{variable});")
+        html.append(f"el_{variable}.addEventListener('input', () => onInput_{variable}());")
 
     return('\n'.join(html))
 
 
-def to_js(expr: str) -> str:
-    
-    expr=expr.replace('^', '**')
-    expr=expr.replace('–', '-')
-        
-    # 1. Sanitize variable names (optional: validate)
-    if not re.fullmatch(r"[A-Za-z0-9_\s()+\-*/%<>=!&|,.']+", expr):
-        raise ValueError("Invalid characters in formula")
-
-    # 2. Replace allowed functions with Math.* equivalents
-    func_map = {
-        "SIN": "Math.sin",
-        "COS": "Math.cos",
-        "ABS": "Math.abs",
-        "SQRT": "Math.sqrt",
-        "MIN": "Math.min",
-        "MAX": "Math.max",
-    }
-    for fn, js_fn in func_map.items():
-        expr = re.sub(rf"\b{fn}\s*\(", f"{js_fn}(", expr)
-
-    # 3. Replace logical operators with JS equivalents
-    # Be careful with order (longer tokens first)
-    replacements = {
-        "!=": "!=",
-        "==": "==",
-        "=": "==",    # single '=' is usually '==' in formula logic
-        "&": "&&",
-        "|": "||"
-    }
-    # Replace operators surrounded by non-word characters or boundaries
-    for op, js_op in replacements.items():
-        expr = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(op)}(?![A-Za-z0-9_])", js_op, expr)
-
-    return expr.strip()
+def to_js(expr):
+    return Expression(expr).js
 
 
 def html_total(title='', header='', description='', scripts='', parameters='', style=''):

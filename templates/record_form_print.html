@@ -235,7 +235,7 @@ tfoot.report-footer {
      <tr  class="print-only">
         <th class="report-header-cell" >
            <div class="header-info">
-            {{ config.head|safe }}
+            {{ config.head|report_html }}
            </div>
          
             
@@ -246,7 +246,7 @@ tfoot.report-footer {
       <tr>
          <td class="report-footer-cell">
            <div class="footer-info">
-           {{ config.footer|safe }}
+           {{ config.footer|report_html }}
            </div>
           </td>
           
@@ -268,10 +268,10 @@ tfoot.report-footer {
 
       </tr>
                  <tr><td>
-                     <h1>{{ record.title | safe }}</h1>
+                     <h1>{{ record.title }}</h1>
                  </td></tr>
                  <tr><td>
-                     {{ record.html | safe }}
+                     {{ record.html | report_html }}
                  </td></tr>
      </tbody>
 </table>
@@ -290,6 +290,7 @@ tfoot.report-footer {
 
 function reloadleft(){
     var leftframe = parent.document.getElementById('leftframe');
+    if (!leftframe) return;
     var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
     
     if ({{ record.id }} != 0) {
@@ -297,14 +298,14 @@ function reloadleft(){
             if (target) { 
                 target.innerHTML = `<td>
                    <a href="/record/{{ record.id }}" id="a{{ record.id }}"  target='right'></a>
-                     {{ record.title }}
+                     {{ record.title|js_html }}
                    </td>
                    <td>
                      {{ record.recorddate|datetime('date') }}
                    </td>
                    <td>
                      {% if record.author is defined %}
-                     {{ record.author.surname }} {{ record.author.name[0] }}.
+                     {{ record.author.surname|js_html }} {{ record.author.name[0]|js_html }}.
                      {% endif %}
                    </td>`;
                 setTimeout(function() {selectrow({{ record.id }});}, 
@@ -318,6 +319,7 @@ function reloadleft(){
 
     function selectrow(rid) {
         var leftframe = parent.document.getElementById('leftframe');
+        if (!leftframe) return;
         var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
         var button = document.getElementById('bubb');
         rows=innerDoc.getElementsByClassName('recordrow');

@@ -8,16 +8,14 @@
 {% block body_attrs %}{% endblock %}
 
 {% block script %}
-<script type="text/javascript" src="/scripts/nicEdit.js"></script>
+<script type="text/javascript" src="/static/scripts/nicEdit.js"></script>
+<link rel="stylesheet" href="/static/css/legacy-editor.css">
+<script src="/static/scripts/legacy-editor.js"></script>
 {% endblock %}
 
 {% block style %}
 <style>
-    .nicEdit-main {
-        overflow: auto !important;
-        height: 5.5em;
-        width: 300px;
-    }
+
 </style>
 {% endblock %}
 
@@ -34,10 +32,10 @@
     <p>Отделение:
     <p><input type=text name=ward value="{{ config.ward }}" style="width:50%" id=ward>
     <p>Шапка:
-    <p><textarea name=head style="height:50%;width:50%" id=head>{{ config.head|safe }}</textarea>
+    <p><textarea name=head style="height:50%;width:50%" id=head>{{ config.head }}</textarea>
 
     <p>Подвал:
-    <p><textarea name=footer style="height:50%;width:50%" id=footer>{{ config.footer|safe }}</textarea>
+    <p><textarea name=footer style="height:50%;width:50%" id=footer>{{ config.footer }}</textarea>
 
 
 
@@ -48,7 +46,7 @@
 </form>
 
 <script type="text/javascript">
-	bkLib.onDomLoaded(function() { nicEditors.allTextAreas() });
+	bkLib.onDomLoaded(function() { initLegacyEditors() });
 </script>
 
 {% endblock %}

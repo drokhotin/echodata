@@ -103,7 +103,7 @@ function filterStudyTable() {
   const rows  = table.getElementsByTagName("tr");
 
   // Start after header (0) and filter row (1)
-  for (let i = 2; i < rows.length; i++) {
+  for (let i = 1; i < rows.length; i++) {
     const cells = rows[i].getElementsByTagName("td");
     if (cells.length < 3) continue;
 

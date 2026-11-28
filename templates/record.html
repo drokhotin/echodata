@@ -9,17 +9,15 @@
 {% block style %}
 
 <style>
-    .nicEdit-main {
-        overflow: auto !important;
-        height: 5.5em;
-        width: 300px;
-    }
+
 </style>
 
 {% endblock %}
 {% block script %}
 
 <script type="text/javascript" src="/static/scripts/nicEdit.js"></script>
+<link rel="stylesheet" href="/static/css/legacy-editor.css">
+<script src="/static/scripts/legacy-editor.js"></script>
 
 {% endblock %}
 
@@ -29,7 +27,7 @@
 <div class="w3-container w3-medium">
 {% if mode=='html' %}
 <script type="text/javascript">
-	bkLib.onDomLoaded(function() { nicEditors.allTextAreas() });
+	bkLib.onDomLoaded(function() { initLegacyEditors() });
 </script>
 {% endif %}
 
@@ -64,7 +62,7 @@
 {{ '<textarea name="contents" id="contents" style="margin:5px;height:70%;width:100%;" oninput="abbrev()">'|safe
    if (mode in ['markup', 'html'])
    else '<div id="contents" class="w3-container w3-border w3-border-green w3-pale-green" style="overflow:auto; height:70%;width:100%;">'|safe }}
-{{ record.html|safe if mode in ['view', 'html'] else record.html|markup }}
+{{ record.html|report_html if mode == 'view' else (record.html if mode == 'html' else record.html|markup) }}
 
 {{ '</textarea>'|safe if mode in ['html', 'markup'] else '</div>'|safe }}
 
@@ -107,13 +105,14 @@
 <script>
     {% if isnew == 'new' %}
     var leftframe = parent.document.getElementById('leftframe');
-    var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
-    leftframe.src+=''
+    if (leftframe) leftframe.src += '';
     {% endif %}
     {% if isnew in ['saved'] %}
     var leftframe = parent.document.getElementById('leftframe');
+    if (leftframe) {
     var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
-    innerDoc.getElementById('rline{{ record.id }}').innerHTML =
+    var recordRow = innerDoc.getElementById('rline{{ record.id }}');
+    if (recordRow) recordRow.innerHTML =
         `<td>
             <a href="/record/{{ record.id }}" id="a{{ record.id }}"  target='right'></a>
             {{ record.title }}
@@ -124,6 +123,7 @@
         <td>
             {{ record.author.surname }} {{ record.author.name[0] }}.
         </td>`;
+    }
 
     {% endif %}
 
@@ -199,6 +199,7 @@
 
     function selectrow(rid) {
         var leftframe = parent.document.getElementById('leftframe');
+        if (!leftframe) return;
         var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
         var button = document.getElementById('bubb');
         rows=innerDoc.getElementsByClassName('recordrow');

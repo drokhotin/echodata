@@ -82,23 +82,14 @@
 
 <script>
 
-function discharge() {
-        var signedout='test';
-        if (confirm('Выписать?')) {
-        var xhttp = new XMLHttpRequest();
-        xhttp.onreadystatechange = function() {
-            if (this.readyState == 4 && this.status == 200) {
-                var signedout = this.responseText;
-            }
-        };
-        xhttp.open("GET", "{{ url_for('discharge', sid=status.id) }}", true);
-        xhttp.send();
-        this.innerHTML='Выписан';
-        parent.location.href = "{{ url_for('wards', ward=status.ward.id) }}";
-    }
-
-    };
-
+async function discharge() {
+    if (!confirm('Выписать?')) return;
+    const response = await fetch({{ url_for('discharge', sid=status.id)|tojson }}, {
+        method: 'POST', headers: {'X-CSRFToken': {{ csrf_token()|tojson }}}
+    });
+    if (response.ok) parent.location.href = {{ url_for('wards', ward=status.ward.id)|tojson }};
+    else alert('Выписка не сохранена. Обновите страницу и повторите.');
+}
 
 function notSaved() {
     document.getElementById('print').disabled=true;

@@ -1,0 +1,12 @@
+{% extends "basic.html" %}
+{% block title %}Преобразованные измерения DICOM{% endblock %}
+{% block content %}
+<h1>Преобразованные измерения</h1>
+<p><a href="{{ url_for('dicom_sr_report', uuid=uid) }}">Исходные измерения DICOM</a></p>
+<table class="w3-table w3-bordered">
+  <tr><th>Код формы</th><th>Исходное значение</th><th>Исходные единицы</th><th>Коэффициент</th><th>Результат</th><th>Единицы результата</th><th>Строка таблицы</th><th>Приоритет</th></tr>
+  {% for code, item in values.items() %}
+  <tr><td>{{ code }}</td><td>{{ item.source_value }}</td><td>{{ item.source_units }}</td><td>{{ item.coefficient }}</td><td>{{ item.value }}</td><td>{{ item.units or 'Не указаны' }}</td><td>{{ item.mapping_row }}</td><td>{{ item.priority }}</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "basic-0.html" %}
+{% block title %}Пользователи{% endblock %}
+{% block content %}
+<main class="w3-container">
+<h2>Пользователи</h2>
+<p><a class="w3-button w3-teal" href="{{ url_for('newuser') }}">Добавить пользователя</a></p>
+<div style="overflow-x:auto"><table class="w3-table w3-striped">
+<thead><tr><th>Имя</th><th>E-mail</th><th>Роль</th><th>Состояние</th></tr></thead>
+<tbody>{% for user in users %}<tr>
+<td>{{ user.surname }} {{ user.name }}</td><td>{{ user.email }}</td>
+<td>{{ {'admin':'Администратор', 'physician':'Врач', 'nurse':'Медсестра / медбрат'}.get(user.privileges, user.privileges) }}</td>
+<td>{{ 'Активен' if user.active else 'Отключён' }}</td>
+</tr>{% endfor %}</tbody></table></div>
+</main>
+{% endblock %}

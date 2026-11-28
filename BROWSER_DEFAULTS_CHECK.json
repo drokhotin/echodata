@@ -1,0 +1,25 @@
+{
+  "defaultsInstalled": true,
+  "consultationStartsWithRichText": true,
+  "consultationSaved": true,
+  "formattingRetained": true,
+  "toolbar": [
+    {
+      "width": 900,
+      "buttons": 24,
+      "clipped": 0,
+      "sprite": "url(\"http://127.0.0.1:8765/static/scripts/nicEditorIcons.gif\")"
+    },
+    {
+      "width": 420,
+      "buttons": 24,
+      "clipped": 0,
+      "sprite": "url(\"http://127.0.0.1:8765/static/scripts/nicEditorIcons.gif\")"
+    }
+  ],
+  "profileAndPrintSettings": true,
+  "adminNavigation": true,
+  "userCreatedAndLoggedIn": true,
+  "nonAdminDenied": true,
+  "errors": []
+}

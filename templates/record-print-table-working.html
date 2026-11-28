@@ -37,9 +37,9 @@
 
 
 <div id="content">
-  <div id="pageFooter">Page            <hr>{{ config.footer|safe }}
+  <div id="pageFooter">Page            <hr>{{ config.footer|report_html }}
 </div>
-              {{ record.html|safe }}
+              {{ record.html|report_html }}
 
 </div>
 

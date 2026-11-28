@@ -21,7 +21,7 @@
   <h3 class="w3-text-teal">Задайте вопрос про пациента</h3>
   <p><strong>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</strong></p>
 
-  <form method="post" class="w3-section">
+  <form method="post" class="w3-section"><p><label><input type="checkbox" name="confirm_external_processing" value="yes" required> Я подтверждаю передачу текста записей внешнему сервису OpenAI. Автоматическая замена имени не гарантирует обезличивание.</label></p>
     <label class="w3-text-grey"><b>Вопрос:</b></label>
     <input 
       class="w3-input w3-border w3-round-large"

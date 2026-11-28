@@ -17,7 +17,7 @@ function validateForm() {
         alert("Неправильный адрес электронной почты.");
         return false;
     }
-    if
+    return true;
 
 }
 </script>
@@ -33,7 +33,7 @@ function validateForm() {
     <option value="другое" {{ 'selected' if doc.profession=='другое' }}>другое</option>
 </select></p>
 <p>Специальность: </p><p><input type='text' name='specialty' value='{{ doc.specialty }}'></p>
-<p>Подпись (как она будет выглядеть в консультациях): </p><textarea rows="4" cols="50" name='signature'>{{ doc.signature|safe }}</textarea>
+<p>Подпись (как она будет выглядеть в консультациях): </p><textarea rows="4" cols="50" name='signature'>{{ doc.signature }}</textarea>
 <p>Отделение: </p><p><input type='text' name='ward' value='{{ doc.ward }}'></p>
 <p>Телефон: </p><p><input type='text' name='phone' value='{{ doc.phone }}'></p>
 <p>E-mail (основной идентификатор): </p><p><input type='text' id='email' name='email' value='{{ doc.email }}'></p>

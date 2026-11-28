@@ -28,7 +28,7 @@
 
 Таблица конверсии:
      <a href="{{ url_for('uploaded_file', filename=filename, m='attach') }}"> 
-            {{ ''.join(filename.split('-')[4:]) }}
+            {{ filename|oldfilename }}
             </a>
 
 

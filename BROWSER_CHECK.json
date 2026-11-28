@@ -1,0 +1,24 @@
+{
+  "pages": {
+    "/patients": 200,
+    "/config": 200,
+    "/templateforms": 200,
+    "/dicomconversion": 200,
+    "/profile": 200
+  },
+  "formStatus": 200,
+  "values": {
+    "RA_AREA": "41.8",
+    "RA_AREA_M": "41.8",
+    "RA_AREA_F": "41.8"
+  },
+  "reopenedValues": {
+    "RA_AREA": "41.8",
+    "RA_AREA_M": "41.8",
+    "RA_AREA_F": "41.8"
+  },
+  "savedUrl": "http://127.0.0.1:8765/filltemplateform/1/1/1?n=new",
+  "printViewPassed": true,
+  "printPdfBytes": 51700,
+  "errors": []
+}

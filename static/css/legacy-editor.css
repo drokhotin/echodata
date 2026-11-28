@@ -1,0 +1,20 @@
+.legacy-editor-panel, .legacy-editor-body {
+    width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box;
+}
+.legacy-editor-panel .nicEdit-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.legacy-editor-panel .nicEdit-panel > div { flex-shrink: 0; }
+.legacy-editor-body .nicEdit-main {
+    width: auto !important;
+    min-width: 0 !important;
+    min-height: 6em;
+    overflow: auto !important;
+    overflow-wrap: anywhere;
+    color: #111;
+    background: white;
+}

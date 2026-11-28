@@ -1,0 +1,26 @@
+{% extends "basic-0.html" %}
+{% block title %}Добавить пользователя{% endblock %}
+{% block content %}
+<main class="w3-container" style="max-width:44em">
+<h2>Добавить пользователя</h2>
+{% if error %}<p class="w3-panel w3-pale-red" role="alert">{{ error }}</p>{% endif %}
+<form method="post">
+{% for key, label in [('name','Имя и отчество'), ('surname','Фамилия'), ('email','E-mail'), ('profession','Профессия'), ('specialty','Специальность'), ('ward','Отделение'), ('phone','Телефон')] %}
+<p><label for="{{ key }}">{{ label }}</label>
+<input class="w3-input w3-border" id="{{ key }}" name="{{ key }}" type="{{ 'email' if key == 'email' else 'text' }}" value="{{ values.get(key, '') }}" maxlength="255" {% if key == 'email' %}required autocomplete="off"{% endif %}></p>
+{% endfor %}
+<p><label for="role">Роль</label>
+<select class="w3-select w3-border" id="role" name="role">
+{% for role, label in [('physician','Врач'),('nurse','Медсестра / медбрат'),('admin','Администратор')] %}
+<option value="{{ role }}" {% if values.get('role','physician') == role %}selected{% endif %}>{{ label }}</option>
+{% endfor %}
+</select></p>
+<p><label for="password">Пароль (не менее 12 символов)</label>
+<input class="w3-input w3-border" id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></p>
+<p><label for="password1">Повторите пароль</label>
+<input class="w3-input w3-border" id="password1" name="password1" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></p>
+<p>Передайте пароль пользователю лично. Он сможет изменить его в профиле.</p>
+<button class="w3-button w3-teal" type="submit">Создать пользователя</button>
+<a class="w3-button" href="{{ url_for('users') }}">Отмена</a>
+</form></main>
+{% endblock %}

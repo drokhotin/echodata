@@ -1,4 +1,2 @@
-import sys
-sys.path.insert(0, "/home/okhotin/Dropbox/echoview/working copy")
-
+"""Production WSGI entry point."""
 from echodata import app as application

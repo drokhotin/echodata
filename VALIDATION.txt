@@ -1,0 +1,18 @@
+Validation performed locally
+
+Automated regression suite: 99 passed (13.35 seconds), no skips.
+Python compilation: passed.
+Git diff whitespace validation: passed.
+Shell syntax (install/start/backup): passed.
+Docker Compose 5.8.1 config --quiet: passed with generated test secrets.
+Python dependency audit: 58 pinned dependencies; zero reported known vulnerabilities.
+Bundled form: current supplied copy compiles unchanged (duplicate field was already corrected).
+Bundled mapping: 325 active rows validate; only C279 value changed from 0.1 to 1. RA coefficients remain 1.
+Browser: passed in headless Chrome with synthetic patient data. Login and clinic pages returned HTTP 200. RA_AREA, RA_AREA_M and RA_AREA_F retained 41.8 through save, reopen and reload. Print view showed 41.8 cm² and generated a 51,700-byte PDF. No JavaScript page errors. Print view visually inspected. Standalone-form null-frame navigation error found and fixed. See BROWSER_CHECK.json.
+Docker Engine/image build/MariaDB container integration: not run (Docker Engine unavailable).
+Actual PACS and production migration: not run.
+GitHub Actions workflow: provided, not executed here.
+
+Runtime package versions: Flask 3.1.3, Werkzeug 3.1.9, cryptography 50.0.2.
+
+Defaults/admin browser check: rich-text consultation creation, save/reopen formatting, all 24 toolbar controls visible at 900px and 420px, default workbook links, admin navigation, new user creation/login and non-admin denials passed. No JavaScript page errors. See BROWSER_DEFAULTS_CHECK.json.

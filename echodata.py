@@ -38,7 +38,12 @@ from html import escape as html_escape
 from uuid import uuid4
 from hashlib import sha256
 
-from flask_sslify import SSLify
+from flask import abort, flash
+from settings import configure, secret
+from security import hash_password, check_password, safe_next, install_security, is_admin
+from dicom_mapping import MappingError, load_mapping
+from dicom_settings import KEYS as DICOM_SETTING_KEYS, validate_connection
+from clinical_safety import clean_report_html, render_clinical_template, validate_xlsx_upload, safe_html, js_html
 
 from flask_mail import Mail, Message
 
@@ -60,45 +65,31 @@ app = Flask(__name__) #, static_folder='static', static_url_path='')
 load_dotenv()
 
 from openai import OpenAI
-client = OpenAI()
+client = None  # Created only when AI is explicitly enabled.
 
 
-app.config["DEBUG"] = os.getenv("DEBUG", 'True').lower() == 'true'
-
-
-ALLOWED_EXTENSIONS = set(['txt', 'pdf', 'doc', 'docx', 'zip', 'png', 'jpg', 'jpeg', 'gif', 'odt', 'xlsx'])
-
-app.config['SEND_FILE_MAX_AGE_DEFAULT'] = int(os.getenv('SEND_FILE_MAX_AGE_DEFAULT', 0))
-app.config['TEMPLATES_AUTO_RELOAD'] = os.getenv('TEMPLATES_AUTO_RELOAD', 'True').lower() == 'true'
-
-mail=Mail(app)
-
-db_url = os.getenv("DATABASE_URL", 'mysql://okhotin:okhotin@localhost/okhotin')
-db=connect(db_url)
-
-UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", '/Users/okhotin/Dropbox/echoview/working copy/uploads')
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-
+configure(app)
+ALLOWED_EXTENSIONS = {'txt', 'pdf', 'doc', 'docx', 'zip', 'png', 'jpg', 'jpeg', 'gif', 'odt', 'xlsx'}
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+app.config['TEMPLATES_AUTO_RELOAD'] = False
+db = connect(app.config['DATABASE_URL'], **({'charset': 'utf8mb4'} if app.config['DATABASE_URL'].startswith('mysql:') else {}))
+if isinstance(db, SqliteDatabase):
+    db.pragma('foreign_keys', 1, permanent=True)
+    db.pragma('journal_mode', 'wal', permanent=True)
 app.jinja_env.globals['hasattr'] = hasattr
-
-app.config["dicom_server"] = os.getenv("DICOM_SERVER",'192.168.31.100')
-app.config["dicom_aet"] = os.getenv("DICOM_AET", 'VALSALVA')
-app.config["dicom_client"] = os.getenv("DICOM_CLIENT", 'Artemijs-MacBook')
-app.config["dicom_port"] = int(os.getenv("DICOM_PORT", "4242"))
-
 
 app.config.update(
 	MAIL_SERVER=os.getenv("MAIL_SERVER", 'smtp.gmail.com'),
 	MAIL_PORT=int(os.getenv("MAIL_PORT", 587)),
 	MAIL_USE_TLS=os.getenv("MAIL_USE_TLS", "True").lower()=="true",
 	MAIL_USE_SSL=os.getenv("MAIL_USE_SSL", "False").lower()=="true",
-	MAIL_USERNAME = os.getenv("MAIL_USER_NAME", 'dr.okhotin@gmail.com'),
-    MAIL_DEFAULT_SENDER = os.getenv("MAIL_DEFAULT_SENDER", 'dr.okhotin@gmail.com'),
+	MAIL_USERNAME = os.getenv('MAIL_USER_NAME', ''),
+    MAIL_DEFAULT_SENDER = os.getenv('MAIL_DEFAULT_SENDER', ''),
 	MAIL_PASSWORD = os.getenv("MAIL_PASSWORD")
 
 	)
-app.config["admins"] = os.getenv("ADMINS").split(',')
-app.config["code_word"] = os.getenv("CODE_WORD")
+
+
 
 
     
@@ -108,27 +99,22 @@ mail=Mail(app)
 
 @app.before_request
 def before_request():
-    session.permanent = True
-    app.permanent_session_lifetime = 60*60 # datetime.timedelta(minutes=20)
-    session.modified = True
-    #flask.g.user = flask_login.current_user
+    if request.endpoint == 'static' or request.endpoint is None:
+        return
     try:
-        db.connect()
-    except:
-        db.close()
-        db.connect()
-    try:
-        currentsession = Session.get(id=session['stored'])
-        if currentsession.status:
-            currentsession.end = dt.now()+tdelta(hours=1)
-            currentsession.save()
-    except:
-        pass
+        db.connect(reuse_if_open=True)
+    except OperationalError:
+        app.logger.error('Database unavailable')
+        abort(503, 'Database unavailable')
 
 @app.after_request
 def after_request(response):
-    db.close()
     return response
+
+@app.teardown_request
+def close_database(error=None):
+    if not db.is_closed():
+        db.close()
 
 #sslify = SSLify(app)
 
@@ -152,7 +138,7 @@ class Doctor(Model):
         database = db
 
 class Session(Model):
-    whose = ForeignKeyField(Doctor, related_name='sessions')
+    whose = ForeignKeyField(Doctor, backref='sessions')
     session_id = CharField(default=1)
     beginning = DateTimeField()
     end = DateTimeField()
@@ -178,7 +164,7 @@ class Patient(Model):
         database = db
 
 class CurrentStatus(Model):
-    patient = ForeignKeyField(Patient, related_name='currentstatus')  # к какому пациенту относится
+    patient = ForeignKeyField(Patient, backref='currentstatus')  # к какому пациенту относится
     inpatient = IntegerField(default=0) # в стационаре ли
     ward = CharField()                 # отделение
     alive =  IntegerField(default=1)   # жив ли
@@ -195,7 +181,7 @@ class CurrentStatus(Model):
         database = db
 
 class Record(Model):
-    patient = ForeignKeyField(Patient, related_name='records')  # пациент к которому относится запись
+    patient = ForeignKeyField(Patient, backref='records')  # пациент к которому относится запись
     title = CharField()     # название
     sort = CharField()      # сорт записи (консультация, выписка, дневник, анализ, исследование, документ)
     contents = MediumTextField()  # основное содержание
@@ -204,14 +190,14 @@ class Record(Model):
     recorddate = DateTimeField()   # дата к которой относится запись
     created = DateTimeField()   # дата создания в базе
     modified = DateTimeField()  # дата последней версии в базе
-    author = ForeignKeyField(Doctor, related_name='records')  # создатель записи
+    author = ForeignKeyField(Doctor, backref='records')  # создатель записи
     active = BooleanField(default=True)   # активна ли запись (удалена?)
     version = IntegerField(default=1)     # версия (номер)
     class Meta:
         database = db
 
 class Record_old(Model):   # для хранения старых версий записей
-    current = ForeignKeyField(Record, related_name='versions')
+    current = ForeignKeyField(Record, backref='versions')
     title = CharField()     # название
     sort = CharField()      # сорт записи (консультация, выписка, дневник, анализ, исследование, документ)
     contents = MediumTextField()  # основное содержание
@@ -226,8 +212,8 @@ class Record_old(Model):   # для хранения старых версий �
         database = db
 
 class Datarecord(Model):
-    patient = ForeignKeyField(Patient, related_name='datarecords')  # пациент к которому относится запись
-    record = ForeignKeyField(Record, related_name='datarecords')  # запись, к которой относятся данные
+    patient = ForeignKeyField(Patient, backref='datarecords')  # пациент к которому относится запись
+    record = ForeignKeyField(Record, backref='datarecords')  # запись, к которой относятся данные
     name = CharField()     # название
     value = FloatField()
     text = TextField()
@@ -239,7 +225,7 @@ class Datarecord(Model):
     date = DateTimeField()   # дата к которой относится запись
     created = DateTimeField()   # дата создания в базе
     modified = DateTimeField()  # дата последней версии в базе
-    author = ForeignKeyField(Doctor, related_name='datarecords')  # создатель записи
+    author = ForeignKeyField(Doctor, backref='datarecords')  # создатель записи
     active = BooleanField(default=True)   # активна ли запись (удалена?)
     class Meta:
         database = db
@@ -248,7 +234,7 @@ class Attachment(Model):     # файлы-приложения (без верс�
     active = BooleanField(default=True)
     extension = CharField() # расширение (pdf, avi  и пр.)
     filename = CharField()
-    record = ForeignKeyField(Record, related_name='attachments')
+    record = ForeignKeyField(Record, backref='attachments')
     class Meta:
         database = db
 
@@ -262,7 +248,7 @@ class Template(Model):             # шаблоны записей
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    author = ForeignKeyField(Doctor, related_name='templates')
+    author = ForeignKeyField(Doctor, backref='templates')
     class Meta:
         database = db
 
@@ -275,8 +261,8 @@ class Template_old(Model):       # шаблоны записей (старые �
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    author = ForeignKeyField(Doctor, related_name='templates_old')
-    current = ForeignKeyField(Template, related_name='versions')
+    author = ForeignKeyField(Doctor, backref='templates_old')
+    current = ForeignKeyField(Template, backref='versions')
     class Meta:
         database = db
 
@@ -292,7 +278,7 @@ class TemplateForm(Model):       # шаблоны форм (4.0)
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    author = ForeignKeyField(Doctor, related_name='templates_form')
+    author = ForeignKeyField(Doctor, backref='templates_form')
     class Meta:
         database = db
 
@@ -303,7 +289,7 @@ class Data(Model):              # единицы хранения данных �
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    author = ForeignKeyField(Doctor, related_name='data')
+    author = ForeignKeyField(Doctor, backref='data')
     class Meta:
         database = db
 
@@ -313,7 +299,7 @@ class Data_old(Model):        # единицы хранения данных в 
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    current = ForeignKeyField(Data, related_name='versions')
+    current = ForeignKeyField(Data, backref='versions')
     class Meta:
         database = db
 
@@ -324,7 +310,7 @@ class Query(Model):             # запросы для быстрого вст�
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    author = ForeignKeyField(Doctor, related_name='queries')
+    author = ForeignKeyField(Doctor, backref='queries')
     class Meta:
         database = db
 
@@ -334,30 +320,30 @@ class Query_old(Model):            # запросы (старые версии) 
     created = DateTimeField()
     modified = DateTimeField()
     version = IntegerField(default=1)
-    current = ForeignKeyField(Query, related_name='versions')
+    current = ForeignKeyField(Query, backref='versions')
     class Meta:
         database = db
 
 class Ward(Model):
     title = CharField()
     description = TextField()
-    template = ForeignKeyField(Template, related_name='wards')
+    template = ForeignKeyField(Template, backref='wards')
     locations = TextField() #  room1 bed1 bed2 bed3) / room2 bed1 bed2 bed3
     active = BooleanField(default=True)
     class Meta:
         database = db
 
 class Wardprivilege(Model):
-    ward = ForeignKeyField(Ward, related_name='doctors')
-    doctor = ForeignKeyField(Doctor, related_name='wards')
+    ward = ForeignKeyField(Ward, backref='doctors')
+    doctor = ForeignKeyField(Doctor, backref='wards')
     status = CharField(default='doctor')  # doctor, chief, noaccess
     class Meta:
         database = db
 
 
 class Status(Model):
-    ward = ForeignKeyField(Ward, related_name='patients')
-    patient = ForeignKeyField(Patient, related_name='wards')
+    ward = ForeignKeyField(Ward, backref='patients')
+    patient = ForeignKeyField(Patient, backref='wards')
     admission = DateTimeField()
     discharge = DateTimeField()
     followup = DateTimeField()
@@ -366,13 +352,13 @@ class Status(Model):
     template = TextField()
     datemodified = DateTimeField()
     whomodified = ForeignKeyField(Doctor)
-    whoincharge = ForeignKeyField(Doctor, related_name='inchargefor')
+    whoincharge = ForeignKeyField(Doctor, backref='inchargefor')
     location = CharField()
     class Meta:
         database = db
 
 class Config(Model):
-    author = ForeignKeyField(Doctor, related_name='config')
+    author = ForeignKeyField(Doctor, backref='config')
     head = TextField(default='')
     footer = TextField(default='')
     hospital = CharField(default='')
@@ -383,7 +369,7 @@ class Config(Model):
         database = db
 
 class Configs(Model):
-    author = ForeignKeyField(Doctor, related_name='configs')
+    author = ForeignKeyField(Doctor, backref='configs')
     label = TextField(default='')
     data = TextField(default='')
     version = IntegerField(default=1)
@@ -393,17 +379,22 @@ class Configs(Model):
 
 
 
+class PrefillDraft(Model):
+    token = CharField(unique=True)
+    author = ForeignKeyField(Doctor)
+    patient = ForeignKeyField(Patient)
+    template = ForeignKeyField(TemplateForm)
+    payload = TextField()
+    created = DateTimeField(default=dt.now)
+    class Meta:
+        database = db
+
+
 def admin_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if 'username' not in session:
-            return redirect(url_for('login', nexturl=request.url, error='Для доступа нужно войти в систему.'))
-        if session['username'].lower() not in app.config["admins"]:
-            return redirect(url_for('login', nexturl=request.url, error='Недостаточно привилегий.'))
-        try:
-            g.doctor = Doctor.get(Doctor.email==session['username'])
-        except:
-            return redirect(url_for('logout'))            
+        if not getattr(g, 'doctor', None) or not is_admin(app, g.doctor):
+            abort(403)
         return f(*args, **kwargs)
     return decorated_function
 
@@ -411,26 +402,26 @@ def admin_required(f):
 
 @app.route('/dicom')
 def dicom():
-    studies = get_studies(app.config['dicom_server'],
-                          app.config['dicom_aet'],
-                          app.config['dicom_client'],
-                          port=app.config['dicom_port'])
+    studies = get_studies(get_dicom_settings()['dicom_server'],
+                          get_dicom_settings()['dicom_aet'],
+                          get_dicom_settings()['dicom_client'],
+                          port=get_dicom_settings()['dicom_port'])
     return render_template('dicom_studies.html', studies=studies)
 
 @app.route('/dicomall')
 def dicomall():
     total_obs=[]
-    studies = get_studies(app.config['dicom_server'],
-                          app.config['dicom_aet'],
-                          app.config['dicom_client'],
-                          port=app.config['dicom_port'])
+    studies = get_studies(get_dicom_settings()['dicom_server'],
+                          get_dicom_settings()['dicom_aet'],
+                          get_dicom_settings()['dicom_client'],
+                          port=get_dicom_settings()['dicom_port'])
     for study in studies:
         srs = retrieve_comprehensive_srs(
-            server_ip=app.config['dicom_server'],
-            server_aet=app.config['dicom_aet'],
+            server_ip=get_dicom_settings()['dicom_server'],
+            server_aet=get_dicom_settings()['dicom_aet'],
             study_instance_uid=study.StudyInstanceUID,
-            client_aet=app.config['dicom_client'],
-            port=app.config['dicom_port'])
+            client_aet=get_dicom_settings()['dicom_client'],
+            port=get_dicom_settings()['dicom_port'])
         try:
             observations = unique_decode(srs[0]['content']['observations'])
             metadata = srs[0].copy()
@@ -445,121 +436,60 @@ def dicomall():
 
 @app.route('/dicom_sr_report/<uuid>')
 def dicom_sr_report(uuid):
-
-    srs = retrieve_comprehensive_srs(
-        server_ip=app.config['dicom_server'],
-        server_aet=app.config['dicom_aet'],
-        study_instance_uid=uuid,
-        client_aet=app.config['dicom_client'],
-        port=app.config['dicom_port'])
-        
-    try:
-        observations = unique_decode(srs[0]['content']['observations'])
-        metadata = srs[0].copy()
-        metadata.pop('content')
-    except:
-        observations = [{'Finding Site': 'No SR report'}]
-        metadata = {}
-
-
-    try:
-        conf = Configs.get(Configs.label == 'dicom_conversion_table')
-        data = json.loads(conf.data)
-        filename = data.get('filename')
-        file_path= os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    except:
-        return('No DICOM translation table!')
-
-
-    
-    echo, values = dicom_to_echo(observations = observations,
-                                 metadata = metadata,
-                                 file_path=file_path)
-#    return str(echo)
-#    return f"{str(metadata)} <p><p> {str(observations)}"
+    observations, metadata = get_sr_observations(uuid)
+    # The source view must remain available even when a conversion table is invalid.
     return render_template('dicom_sr_report.html', observations=observations, metadata=metadata)
 
+def get_sr_observations(uid):
+    reports = retrieve_comprehensive_srs(server_ip=get_dicom_settings()['dicom_server'], server_aet=get_dicom_settings()['dicom_aet'],
+                    study_instance_uid=uid, client_aet=get_dicom_settings()['dicom_client'], port=get_dicom_settings()['dicom_port'])
+    if not reports:
+        abort(404, 'No comprehensive SR report found')
+    if len(reports) != 1:
+        abort(409, 'Multiple SR reports found; do not silently choose the first')
+    metadata = reports[0].copy()
+    observations = unique_decode(metadata.pop('content')['observations'])
+    return observations, metadata
 
+
+@app.route('/dicom_sr_report_converted/<uuid>')
 @app.route('/dicom_sr_report_raw/<uuid>')
 def dicom_sr_report_raw(uuid):
-
-    srs = retrieve_comprehensive_srs(
-        server_ip=app.config['dicom_server'],
-        server_aet=app.config['dicom_aet'],
-        study_instance_uid=uuid,
-        client_aet=app.config['dicom_client'],
-        port=app.config['dicom_port'])
-        
-    try:
-        observations = unique_decode(srs[0]['content']['observations'])
-        metadata = srs[0].copy()
-        metadata.pop('content')
-    except:
-        observations = [{'Finding Site': 'No SR report'}]
-        metadata = {}
-
-
-    try:
-        conf = Configs.get(Configs.label == 'dicom_conversion_table')
-        data = json.loads(conf.data)
-        filename = data.get('filename')
-        file_path= os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    except:
-        return('No DICOM translation table!')
-
-    
-    
-    echo, values = dicom_to_echo(observations = observations,
-                                 metadata = metadata,
-                                 file_path=file_path)
-    html_echo = [f'<tr><td>{k}</td><td>{v}</td></tr>' for k,v in echo.items()]
-    html_echo = '<table>'+'\n'.join(html_echo)+'</table>'
-
-    html_values = [f'<tr><td>{k}</td><td>{str(v)}</td></tr>' for k,v in values.items()]
-    html_values = '<table>'+'\n'.join(html_values)+'</table>'
-
-    return html_echo + html_values
-#    return f"{str(metadata)} <p><p> {str(observations)}"
-    return render_template('dicom_sr_report.html', observations=observations, metadata=metadata)
+    observations, metadata = get_sr_observations(uuid)
+    conf = Configs.get_or_none(Configs.label == 'dicom_conversion_table')
+    filename = json.loads(conf.data).get('filename', '') if conf else ''
+    if not filename:
+        abort(400, 'Upload a DICOM conversion table first')
+    echo, values = dicom_to_echo(observations, metadata, os.path.join(app.config['UPLOAD_FOLDER'], filename))
+    return render_template('dicom_converted.html', echo=echo, values=values, uid=uuid)
 
 
 ## dicomconversion table upload
 @app.route('/dicomconversion', methods=['GET', 'POST'])
 @admin_required
 def dicomconversion():
+    conf = Configs.get_or_none(Configs.label == 'dicom_conversion_table')
     if request.method == 'POST':
-        file = request.files['file']
-        if file.filename != '' and file and allowed_file(file.filename):
-            filename = unique_secure_filename(file.filename, 0)
-            file_path= os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            file.save(file_path)
-            try:
-                conf = Configs.get(Configs.label == 'dicom_conversion_table')
-            except:
-                conf = Configs.create(author = g.doctor, label = 'dicom_conversion_table', data ="{}", date = dt.now(), version = 1)
-            if conf.data != "{}":
-                # remove previous uploaded xlsx if present
-                data = json.loads(conf.data)
-                old_filename = data.get('filename', '')
-                old_path = os.path.join(app.config['UPLOAD_FOLDER'], old_filename)
-                try:
-                    os.remove(old_path)
-                except OSError:
-                    app.logger.exception("Failed to remove old dicom conversion table: %s", old_path)
-            
-            conf.data = json.dumps({"filename": filename})
-            conf.date = dt.now()
-            conf.version = conf.version+1
-            conf.save()
-    else:
+        file = request.files.get('file')
+        validate_xlsx_upload(file)
+        filename = unique_secure_filename(file.filename)
+        path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        file.save(path)
         try:
-            conf = Configs.get(Configs.label == 'dicom_conversion_table')
-        except:
-            conf = Configs.create(author = g.doctor, version = 0, label = 'dicom_conversion_table', data = "{}", date = dt.now())
-        
-    data = json.loads(conf.data)
-    filename = data.get('filename', '')
-    return render_template('dicomconversion.html', filename = filename)
+            load_mapping(path)
+        except Exception:
+            os.remove(path)
+            raise
+        with db.atomic():
+            if conf is None:
+                conf = Configs(author=g.doctor, label='dicom_conversion_table', version=0)
+            conf.data = json.dumps({'filename': filename})
+            conf.date = dt.now()
+            conf.version += 1
+            conf.save()
+        # Preserve the previous workbook for audit/rollback; never delete it before validation.
+    filename = json.loads(conf.data).get('filename', '') if conf else ''
+    return render_template('dicomconversion.html', filename=filename)
 
 
 @app.route('/viewimages')
@@ -653,26 +583,19 @@ def init():
 
 
 def hash_password(password):
-    # uuid is used to generate a random number
-    salt = uuid4().hex
-    return sha256(salt.encode() + password.encode()).hexdigest() + ':' + salt
+    from security import hash_password as secure_hash
+    return secure_hash(password)
 
 def check_password(hashed_password, user_password):
-    password, salt = hashed_password.split(':')
-    return password == sha256(salt.encode() + user_password.encode()).hexdigest()
+    from security import check_password as secure_check
+    return secure_check(hashed_password, user_password)
 
 
 def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if 'username' not in session:
-            return redirect(url_for('login', nexturl=request.url, error='Для доступа нужно войти в систему.'))
-        #if sessi
-        g.ip=request.environ.get('HTTP_X_REAL_IP', request.remote_addr)
-        try:
-            g.doctor = Doctor.get(Doctor.email==session['username'])
-        except:
-            return redirect(url_for('logout'))
+        if not getattr(g, 'doctor', None):
+            return redirect(url_for('login', nexturl=request.path))
         return f(*args, **kwargs)
     return decorated_function
 
@@ -693,7 +616,12 @@ def index():
 @app.route('/openai/<id>', methods=['GET', 'POST'])
 @login_required
 def openai(id):
+    if not app.config['ENABLE_AI'] or not secret('OPENAI_API_KEY'):
+        abort(404)
+    client = OpenAI(api_key=secret('OPENAI_API_KEY'), timeout=30.0, max_retries=0)
     if request.method == 'POST':
+        if request.form.get('confirm_external_processing') != 'yes':
+            abort(400, 'Confirm external processing of patient text')
         prompt = request.form['prompt']
         date_after = request.form.get('date_after', (dt.now()-tdelta(days=30)).strftime('%Y-%m-%d'))
         date_before_str = request.form.get('date_before', (dt.now()-tdelta(days=30)).strftime('%Y-%m-%d'))
@@ -725,28 +653,13 @@ def openai(id):
 
         try:
             response = client.chat.completions.create(
-                model="gpt-4.1-mini",  # or another current model
+                model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),  # or another current model
                 messages=messages
             )
             answer = response.choices[0].message.content
-        except Exception as e:
-            CHAD_API_KEY = os.getenv("CHAD_API_KEY", '')
-            request_json = {
-                "message": prompt,
-                "api_key": CHAD_API_KEY,
-                "history": messages
-            }
-            response = requests.post(url='https://ask.chadgpt.ru/api/public/gpt-5-mini',
-                         json=request_json)
-            
-            if response.status_code != 200:
-                return(f'Ошибка! Код http-ответа: {response.status_code}')
-            else:
-                resp_json = response.json()
-            if resp_json['is_success']:
-                answer = f"{resp_json['response']}\nИспользовано слов:{resp_json['used_words_count']}"
-            else:
-                answer = f"Ошибка: {resp_json['error_message']}"
+        except Exception:
+            app.logger.warning('External AI request failed; no fallback provider was used')
+            abort(502, 'AI service unavailable')
 
         return render_template('openai.html', id=id, prompt=prompt, num_records=num_records, 
                                answer=answer, patient=patient, 
@@ -793,7 +706,41 @@ def wards():
 @app.route('/config')   # настройки
 @login_required
 def config():
-    return render_template('config-bi.html', wards=wards)
+    return render_template('config-bi.html', wards=wards, admin=is_admin(app, g.doctor))
+
+
+def get_dicom_settings():
+    if not hasattr(g, 'dicom_connection'):
+        values = {key: app.config[key] for key in DICOM_SETTING_KEYS}
+        saved = Configs.get_or_none(Configs.label == 'dicom_connection')
+        if saved:
+            values.update(validate_connection(json.loads(saved.data)))
+        g.dicom_connection = values
+    return g.dicom_connection
+
+
+@app.route('/dicomsettings', methods=['GET', 'POST'])
+@admin_required
+def dicomsettings():
+    values, error = get_dicom_settings(), ''
+    if request.method == 'POST':
+        values = {key: request.form.get(key, '') for key in DICOM_SETTING_KEYS}
+        try:
+            validated = validate_connection(values)
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            with db.atomic():
+                saved = Configs.get_or_none(Configs.label == 'dicom_connection')
+                if saved is None:
+                    saved = Configs(label='dicom_connection', version=0)
+                saved.author, saved.date = g.doctor, dt.now()
+                saved.data = json.dumps(validated)
+                saved.version += 1
+                saved.save()
+            return redirect(url_for('dicomsettings', saved='1'))
+    return render_template('dicomsettings.html', values=values, error=error,
+                           saved=request.args.get('saved') == '1'), 400 if error else 200
 
 
 @app.route('/wardsconfig')   # список клиник
@@ -827,6 +774,7 @@ def ward(wid):
         ward=Ward.get((Ward.id==wid))
         ward.active=False
         ward.save()
+        return redirect(url_for('wardsconfig'))
         ww=Ward.select().where(Ward.active)
         if (len(ww)>0): wid=ww[0].id
         else: wid=0
@@ -1257,7 +1205,7 @@ def recordprint(rid):
 
     return render_template('record-print.html', record=record, config=config)
 
-@app.route('/recordduplicate/<rid>') # сделать дубль исследования и открыть его в режиме редактирования
+@app.route('/recordduplicate/<rid>', methods=['GET', 'POST']) # сделать дубль исследования и открыть его в режиме редактирования
 @login_required
 def record_duplicate(rid):
     try:
@@ -1287,6 +1235,8 @@ def record(rid):
         patient = record.patient
     except:
         return 'Записей нет.'
+    if request.method == 'POST' and record.author_id != g.doctor.id:
+        abort(403)
     mode=request.args.get('m', 'view')
     isnew=request.args.get('n', 'old')
 
@@ -1342,7 +1292,7 @@ def record(rid):
             html = markdn(contents)
             plain = contents
         elif mode=='html':
-            html = contents
+            html = clean_report_html(contents)
             plain = html2text.html2text(html)
 
 
@@ -1371,7 +1321,7 @@ def record(rid):
         return render_template('record_json.html', record=record, patient=patient, isnew=isnew, \
             mode=mode, date_form=date_form(record.recorddate,1,1), time_form=time_form(record.recorddate),
             view=(jscont['default'] if 'default' in jscont else 'json'),
-            html=render_template_string(record.html, report=jscont['value'])
+            html=render_clinical_template(record.html, report=jscont['value'])
             )
 
     return render_template('record.html', record=record, patient=patient, isnew=isnew, \
@@ -1397,9 +1347,12 @@ def version(rid):
             old.pop("id")
             old['current']=record
             Record_old.create(**old)
-            version = Record_old.get(id=ver)
+            version = Record_old.get_or_none((Record_old.id == ver) & (Record_old.current == record))
+            if version is None:
+                abort(404)
             record.html = version.html
             record.contents = version.contents
+            record.data = version.data
             record.modified=dt.now()
             record.title=version.title
             record.sort=version.sort
@@ -1534,12 +1487,12 @@ def opentemplateform(id):
     echo = {}
     is_print = request.args.get("print") == "yes"
     if request.method=='POST':
-        echo = request.form.to_dict()
+        echo = {k: v for k, v in request.form.items() if k != 'csrf_token'}
     if is_print:
   #      return templateform.template_print
-        return render_template_string(templateform.template_print, echo=echo)
+        return render_clinical_template(templateform.template_print, echo=echo)
 
-    return render_template_string(templateform.template_html, echo=echo)
+    return render_clinical_template(templateform.template_html, echo=echo)
 
 
 
@@ -1556,63 +1509,38 @@ def templates():
 @app.route('/newtemplateform/<id>', methods=['GET', 'POST'])
 @admin_required
 def newtemplateform(id=0):
+    template = TemplateForm.get_or_none(TemplateForm.id == id)
     if request.method == 'POST':
-        try:
-            template = TemplateForm.get(id=id)
-            modification=True                
-        except:
-            template = TemplateForm.create(
-                **{
-                    'title': '',
-                    'sort': '',
-                    'description': '',
-                    'comments': '',
-                    'created': dt.now(),
-                    'author': g.doctor,
-                    'modified': dt.now(),
-                    'xlsx_file': '',
-                    'template_html': '',
-                    'template_print': ''
-                }
-            )
-            modification=False
-            
-        template.title = request.form['title']
-        template.sort = request.form['sort']
-        template.description = request.form['description']
-        template.comments = request.form['comments']
-        template.modified = dt.now()
-        
-        file = request.files['file']
-        if template.title =='': template.title=file.filename
-        if template.sort=='': template.sort="исследование"
-        if file.filename != '' and file and allowed_file(file.filename):
-            filename = unique_secure_filename(file.filename, 0)
-            file_path= os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            file.save(file_path)
-            if (modification):
-                # remove previous uploaded xlsx if present
-                old_path = os.path.join(app.config['UPLOAD_FOLDER'], template.xlsx_file)
-                try:
-                    os.remove(old_path)
-                except OSError:
-                    app.logger.exception("Failed to remove old xlsx file: %s", old_path)
+        file = request.files.get('file')
+        if template is None or (file and file.filename):
+            validate_xlsx_upload(file)
+            filename = unique_secure_filename(file.filename)
+            path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            file.save(path)
+            try:
+                built = form_from_xlsx(path, title='', header=request.form.get('title', ''), description=request.form.get('description', ''))
+                if built['check'] != 'ok':
+                    raise ValueError(built['check'])
+            except Exception:
+                os.remove(path)
+                raise
+        else:
+            filename, built = template.xlsx_file, None
+        with db.atomic():
+            if template is None:
+                template = TemplateForm(created=dt.now(), author=g.doctor, version=0)
+            for field in ['title', 'sort', 'description', 'comments']:
+                setattr(template, field, request.form.get(field, ''))
+            template.title = template.title or filename
+            template.sort = template.sort or 'исследование'
+            template.modified = dt.now()
             template.xlsx_file = filename
-            template_form = form_from_xlsx(title='', header=template.title, 
-                                               description=template.description, file_path=file_path)
-            if template_form['check']!='ok': return(template_form['check'])
-            template.template_html = template_form['html']
-            template.template_print = template_form['printable']
-        template.save()
+            template.version += 1
+            if built:
+                template.template_html, template.template_print = built['html'], built['printable']
+            template.save()
         return redirect(url_for('templateforms'))
-
-    try: 
-        templateform = TemplateForm.get(id=id)                
-    except:
-        templateform = {
-            'title': '', 'sort': '', 'description': '', 'comments': '', 'id': ''
-        }
-    return render_template("newtemplateform.html", templateform=templateform)
+    return render_template('newtemplateform.html', templateform=template or {'title':'', 'sort':'', 'description':'', 'comments':'', 'id':''})
 
 
 @app.route('/newtemplate', methods=['GET', 'POST'])            # новый шаблон
@@ -1683,41 +1611,40 @@ def edittemplate(id=0):
 @app.route('/prefilltemplateform/<tid>/<pid>/<rid>', methods=['GET', 'POST'])
 @login_required
 def prefilltemplateform(tid='0', pid='0', rid='0'):
-    UUID = request.args.get("UUID", "")
-    if UUID!='':
-        srs = retrieve_comprehensive_srs(
-            server_ip=app.config['dicom_server'],
-            server_aet=app.config['dicom_aet'],
-            study_instance_uid=UUID,
-            client_aet=app.config['dicom_client'],
-            port=app.config['dicom_port'])
-        try:
-            observations = unique_decode(srs[0]['content']['observations'])
-            metadata = srs[0].copy()
-            metadata.pop('content')
-        except:
-            observations = [{'Finding Site': 'No SR report'}]
-            metadata = {}
-
-        try:
-            conf = Configs.get(Configs.label == 'dicom_conversion_table')
-            data = json.loads(conf.data)
-            filename = data.get('filename')
-            file_path= os.path.join(app.config['UPLOAD_FOLDER'], filename)            
-        except:
-            return('No DICOM translation table!')
-    
-        echo, values = dicom_to_echo(observations = observations,
-                                     metadata = metadata,
-                                     file_path = file_path) 
-        session['echo_data'] = echo
+    patient = Patient.get_or_none(Patient.id == pid)
+    template = TemplateForm.get_or_none(TemplateForm.id == tid)
+    if not patient or not template:
+        abort(404)
+    PrefillDraft.delete().where(PrefillDraft.created < dt.now()-tdelta(hours=1)).execute()
+    if request.method == 'POST':
+        draft = PrefillDraft.get_or_none((PrefillDraft.token == request.form.get('draft', '')) &
+                    (PrefillDraft.author == g.doctor) & (PrefillDraft.patient == patient) & (PrefillDraft.template == template))
+        if draft is None or request.form.get('confirm_patient') != 'yes':
+            abort(400, 'Confirm the selected study and patient')
+        session['prefill_token'] = draft.token
         return redirect(url_for('filltemplateform', tid=tid, pid=pid, rid=rid))
-
-    studies = get_studies(app.config['dicom_server'],
-                          app.config['dicom_aet'],
-                          app.config['dicom_client'],
-                          port=app.config['dicom_port'])
-    return render_template('dicom_studies_select.html', studies=studies)
+    uid = request.args.get('UUID', '')
+    if uid:
+        srs = retrieve_comprehensive_srs(server_ip=get_dicom_settings()['dicom_server'], server_aet=get_dicom_settings()['dicom_aet'],
+              study_instance_uid=uid, client_aet=get_dicom_settings()['dicom_client'], port=get_dicom_settings()['dicom_port'])
+        if len(srs) != 1:
+            abort(409, 'Expected one SR report. Select a study with one report; multiple reports require explicit reconciliation.')
+        metadata = srs[0].copy()
+        observations = unique_decode(metadata.pop('content')['observations'])
+        conf = Configs.get_or_none(Configs.label == 'dicom_conversion_table')
+        if not conf:
+            abort(400, 'Upload the DICOM conversion table in settings first')
+        filename = json.loads(conf.data).get('filename', '')
+        if not filename:
+            abort(400, 'No DICOM conversion table')
+        echo, values = dicom_to_echo(observations, metadata, file_path=os.path.join(app.config['UPLOAD_FOLDER'], filename))
+        if not values:
+            abort(422, 'No measurements matched the conversion table')
+        draft = PrefillDraft.create(token=uuid4().hex, author=g.doctor, patient=patient, template=template,
+                                   payload=json.dumps(echo))
+        return render_template('confirm_dicom.html', draft=draft, patient=patient, metadata=metadata, values=values)
+    studies = get_studies(get_dicom_settings()['dicom_server'], get_dicom_settings()['dicom_aet'], get_dicom_settings()['dicom_client'], port=get_dicom_settings()['dicom_port'])
+    return render_template('dicom_studies_select.html', studies=studies or [])
 
 
 @app.route('/templateform_raw/<tid>', methods=['GET', 'POST'])
@@ -1742,14 +1669,29 @@ def filltemplateform(tid='0', pid='0', rid='0'):
     except:
         return(f'No patient {pid}')
 
-    echo = session.pop('echo_data', {})
+    echo = {}
+    token = session.pop('prefill_token', None)
+    if token:
+        draft = PrefillDraft.get_or_none((PrefillDraft.token == token) & (PrefillDraft.author == g.doctor) &
+                (PrefillDraft.patient == patient) & (PrefillDraft.template == templateform) &
+                (PrefillDraft.created > dt.now()-tdelta(hours=1)))
+        if draft is None:
+            abort(409, 'The prefill selection expired or belongs to a different patient/form')
+        echo = json.loads(draft.payload)
+        draft.delete_instance()
+    if rid != '0':
+        selected_record = Record.get_or_none(Record.id == rid)
+        if selected_record is None or selected_record.patient_id != patient.id:
+            abort(404)
+        if request.method == 'POST' and selected_record.author_id != g.doctor.id:
+            abort(403)
 
     n = request.args.get("n", "new")
     is_old = n == "old"
 
     rec = None
     if request.method=='POST':
-        echo = request.form.to_dict()
+        echo = {k: v for k, v in request.form.items() if k != 'csrf_token'}
         echo['_templateform_id']=tid
         if rid=='0':
             
@@ -1761,7 +1703,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
                                 recorddate = dt.strptime(f"{echo['_date']} {echo['_time']}", "%Y-%m-%d %H:%M"),                      
                                 contents = "",
                                 created=dt.now(), modified=dt.now(), author=g.doctor)
-            rec.html = render_template_string(templateform.template_print, echo=echo,
+            rec.html = render_clinical_template(templateform.template_print, echo=echo,
                                           patient=patient, 
                                           record=rec
                                          )
@@ -1777,7 +1719,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
             old['current']=rec
             if rec.author==g.doctor:  # prohibits to change other's records
                 Record_old.create(**old)
-                html = render_template_string(templateform.template_print, echo=echo, patient=patient,
+                html = render_clinical_template(templateform.template_print, echo=echo, patient=patient,
                                               record=rec)
 
                 rec.html=html
@@ -1793,7 +1735,8 @@ def filltemplateform(tid='0', pid='0', rid='0'):
     else: # request not post
         try:
             rec = Record.get(id=rid)
-            echo = json.loads(rec.data)
+            if not echo:
+                echo = json.loads(rec.data)
         except:
             rec={'recorddate': dt.now(),
                  'title': templateform.title, 
@@ -1807,7 +1750,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
         return render_template("record_form_print.html", record=rec, config=config)
     echo['_SIGNATURE'] = g.doctor.signature
 #    return html_escape(templateform.template_html)
-    return render_template_string(templateform.template_html, echo=echo, patient=patient,
+    return render_clinical_template(templateform.template_html, echo=echo, patient=patient,
                                  record=rec)
     
 
@@ -1816,6 +1759,21 @@ def filltemplateform(tid='0', pid='0', rid='0'):
 def filltemplate(tid=0, pid=0):
     template = Template.get(id=tid)
     patient = Patient.get(id=pid)
+    if template.contents.strip() == '$RTE':
+        if request.method == 'POST':
+            try:
+                recorddate = dt(*(int(request.form.get(key, default)) for key, default in
+                    [('year', dt.now().year), ('month', dt.now().month), ('day', dt.now().day),
+                     ('hour', dt.now().hour), ('minute', dt.now().minute)]))
+            except (ValueError, TypeError):
+                abort(400, 'Некорректная дата консультации')
+            content = clean_report_html(request.form.get('contents', ''))
+            rec = Record.create(patient=patient, title=template.title, sort=template.sort,
+                html=content, contents=html2text.html2text(content), data='{}',
+                recorddate=recorddate, created=dt.now(), modified=dt.now(), author=g.doctor)
+            return redirect(url_for('record', rid=rec.id, m='html', n='new'))
+        return render_template('filltemplate.html', richtext=True, patient=patient, template=template,
+            date_form=date_form(dt.now(), 1, 1), time_form=time_form(dt.now()))
     if request.method == 'POST' and template.sort=='JSON':       # новая запись JSON JSON (POST)
         record={}
 
@@ -1852,7 +1810,7 @@ def filltemplate(tid=0, pid=0):
 def fillform(tid=0, pid=0):
     template = Template.get(id=tid)
     patient = Patient.get(id=pid)
-    return render_template_string(template.contents, patient=patient, datetime=dt.now())
+    return render_clinical_template(template.contents, patient=patient, datetime=dt.now())
 
 
 
@@ -2086,81 +2044,96 @@ def users():
     return render_template('users.html', users=users)
 
 
+@app.route('/users/new', methods=['GET', 'POST'])
+@admin_required
+def newuser():
+    values, error = {}, ''
+    if request.method == 'POST':
+        fields = ['email', 'name', 'surname', 'profession', 'specialty', 'ward', 'phone', 'role']
+        values = {key: request.form.get(key, '').strip() for key in fields}
+        password = request.form.get('password', '')
+        try:
+            if password != request.form.get('password1', ''):
+                raise ValueError('Пароли не совпадают.')
+            if not 12 <= len(password) <= 1024:
+                raise ValueError('Пароль должен содержать от 12 до 1024 символов.')
+            if any(len(value) > 255 for value in values.values()) or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', values['email']):
+                raise ValueError('Проверьте адрес электронной почты и длину полей (до 255 символов).')
+            if values['role'] not in ('physician', 'nurse', 'admin'):
+                raise ValueError('Выберите роль пользователя.')
+            email = values['email'].lower()
+            if values['role'] != 'admin' and email in app.config['admins']:
+                raise ValueError('Этот адрес зарезервирован для администратора.')
+            if Doctor.select().where(fn.LOWER(Doctor.email) == email).exists():
+                raise ValueError('Пользователь с таким адресом уже существует.')
+            from manage import create_user
+            with db.atomic():
+                user = create_user(__import__(__name__), email, password, values['role'] == 'admin')
+                for key in ['name', 'surname', 'profession', 'specialty', 'ward', 'phone']:
+                    setattr(user, key, values[key])
+                user.privileges = values['role']
+                user.save()
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            return redirect(url_for('users'))
+    return render_template('newuser.html', values=values, error=error), 400 if error else 200
+
+
 
 
 @app.route('/login', methods=['GET', 'POST'])                                   # LOGIN Залогиниться
 def login():
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
-        nexturl = request.form['nexturl']
+        username = request.form.get('username', '').strip().lower()
+        password = request.form.get('password', '')
+        doc = Doctor.select().where(fn.LOWER(Doctor.email) == username).first()
+        if doc and doc.active and check_password(doc.passwordhash, password):
+            if not doc.passwordhash.startswith('scrypt:'):
+                doc.passwordhash = hash_password(password)
+                doc.save(only=[Doctor.passwordhash])
+            session.clear()
+            newsession = Session.create(whose=doc, beginning=dt.now(), end=dt.now()+tdelta(hours=1), ip=request.remote_addr or '')
+            session.update(username=doc.email, stored=newsession.id)
+            session.permanent = True
+            return redirect(safe_next(request.form.get('nexturl', '/index')))
+        return render_template('login.html', error='Неверный адрес или пароль.', nexturl=safe_next(request.form.get('nexturl', '/index')), email=username), 401
+    return render_template('login.html', error=request.args.get('error', ''),
+                           nexturl=safe_next(request.args.get('nexturl', '/index')),
+                           email=request.args.get('email', ''), message=request.args.get('message', ''))
 
 
-        docs = Doctor.select().where(Doctor.email==username)
-        if docs.count()!=0:
-            doc=docs.get()
-            if check_password(doc.passwordhash, password):
-                session['username']=username
-                newsession = Session.create(whose=doc, beginning=dt.now(), end=dt.now()+tdelta(hours=1), ip=request.environ.get('HTTP_X_REAL_IP', request.remote_addr))
-                session['stored']=newsession.id
-        return redirect(nexturl)
-
-
-    else:
-        nexturl = request.args.get('nexturl', '')
-        error = request.args.get('error', '')
-        email = request.args.get('email', '')
-        message = request.args.get('message', '')
-
-
-    return render_template("login.html", error=error, nexturl=nexturl, email=email, message=message)
-
-
-@app.route('/logout')
+@app.route('/logout', methods=['GET', 'POST'])
 def logout():
-    # remove the username from the session if it's there
-    try:
-        currentsession=Session.get(id=session['stored'])
-        currentsession.status = False
-        currentsession.end = dt.now()
-        currentsession.save()
-    except:
-        pass
-    session.pop('username', None)
-    g.doctor=None
-    return redirect(url_for('index'))
+    Session.update(status=False, end=dt.now()).where(Session.id == session.get('stored', 0)).execute()
+    session.clear()
+    g.doctor = None
+    return redirect(url_for('login'))
 
 
 
 
 @app.route('/signup', methods=['GET', 'POST'])
 def signup():
+    if not app.config['ALLOW_SIGNUP'] or not app.config['code_word']:
+        return render_template('message.html', text='Регистрация закрыта. Обратитесь к администратору.'), 403
     if request.method == 'POST':
-        doc = request.form.to_dict()
-        doc['name'] = doc['name'].strip()
-        doc['surname'] = doc['surname'].strip()
-        doc['email'] = doc['email'].strip()
-        doc['active'] = 1
-        if doc['email'] in app.config["admins"]: doc['privileges']='admin'
-        if doc['profession'] == 'врач': doc['privileges']='physician'
-        elif doc['profession'] == 'медсестра': doc['privileges']='nurse'
-        elif doc['profession'] == 'лаборант': doc['privileges']='technician'
-        elif doc['profession'] == 'лаборант': doc['privileges']='technician'
-        else: doc['privileges']='other'
-
-        docs = Doctor.select().where(Doctor.email==doc['email'])
-        if doc['password']==doc['password1'] and docs.count()==0 and doc['code']==app.config["code_word"]:
-            newdoc=Doctor.create(**doc, passwordhash = hash_password(doc['password']))
-            return redirect(url_for('login', email=doc['email'], message='Вы зарегистрировались, теперь можно войти в систему.'))
-        elif docs.count()>0:
-            return redirect(url_for('login', email=doc['email'], message='Врач с таким электронным адресом уже зарегистрирован.'))
-        elif doc['code']!=app.config["code_word"]:
-            return render_template("signup.html", error='Неверное кодовое слово!')
-        elif doc['password']!=doc['password1']:
-            return render_template("signup.html", error='Не совпадают пароли!')
-        else:
-            return render_template("signup.html", error='Неизвестная ошибка!')
-    return render_template("signup.html")
+        data = request.form
+        if not __import__('hmac').compare_digest(data.get('code', ''), app.config['code_word']):
+            abort(403, 'Invalid invitation code')
+        password = data.get('password', '')
+        if len(password) < 12 or len(password) > 1024 or password != data.get('password1'):
+            abort(400, 'Passwords must match and contain at least 12 characters')
+        email = data.get('email', '').strip().lower()
+        if not email or '@' not in email or Doctor.select().where(fn.LOWER(Doctor.email) == email).exists():
+            abort(400, 'Invalid or existing email')
+        fields = {k: data.get(k, '').strip() for k in ['name', 'surname', 'profession', 'specialty', 'signature', 'ward', 'phone']}
+        # An invitation cannot grant administration; use admin account creation or the CLI.
+        if email in app.config['admins']:
+            abort(403, 'Administrator accounts must be created through the CLI')
+        Doctor.create(**fields, email=email, active=1, privileges='physician', passwordhash=hash_password(password))
+        return redirect(url_for('login', email=email))
+    return render_template('signup.html')
 
 
 @app.route('/useredit', methods=['GET', 'POST'])
@@ -2170,17 +2143,21 @@ def useredit():
     if request.method == 'POST':
         data=request.form.to_dict()
         if check_password(doc.passwordhash, data['oldpassword']):
+            validate_email_change(doc, data.get('email', ''))
             doc.name=data['name'].strip()
             doc.surname=data['surname'].strip()
-            doc.email=data['email'].strip()
+            doc.email=data['email'].strip().lower()
             doc.phone=data['phone'].strip()
             doc.profession=data['profession']
             doc.specialty=data['specialty']
             doc.signature=data['signature']
             doc.ward=data['ward']
+            if data['password'] and (data['password'] != data['password1'] or not 12 <= len(data['password']) <= 1024):
+                abort(400, 'Passwords must match and contain at least 12 characters')
             if data['password']==data['password1'] and data['password']!='':
-                doc.passwordhash = hash_password(doc['password'])
+                doc.passwordhash = hash_password(data['password'])
             doc.save()
+            session['username'] = doc.email
     return render_template('useredit.html', doc=doc)
 
 @app.route('/userprint', methods=['GET', 'POST'])
@@ -2203,7 +2180,7 @@ def userprint():
 
 
 
-'''    author = ForeignKeyField(Doctor, related_name='config')
+'''    author = ForeignKeyField(Doctor, backref='config')
     head = TextField()
     footer = TextField()
     hospital = CharField()
@@ -2224,7 +2201,7 @@ def usertemplates():
 @login_required
 def profile():
     if request.method == 'POST':
-        username = request.form['email']
+        username = request.form['email'].strip().lower()
         password = request.form['password']
         password1 = request.form['password1']
         signature = request.form['signature']
@@ -2234,7 +2211,8 @@ def profile():
         surname = request.form['surname']
 
         doc = g.doctor
-        if password==password1 and len(password)>6:
+        validate_email_change(doc, username)
+        if password==password1 and 12 <= len(password) <= 1024:
             doc.passwordhash = hash_password(password)
         else:
             if password=='':
@@ -2242,7 +2220,7 @@ def profile():
             else:
                 return render_template('message.html', text='Пароли не совпадают (or too short).')
         if doc.email!=username:
-            if (Doctor.select().where(email==username).exists()):
+            if (Doctor.select().where(fn.LOWER(Doctor.email)==username.strip().lower()).exists()):
                 return render_template('message.html', text='Email belongs to other user.')
             
         doc.email = username
@@ -2274,46 +2252,9 @@ def patients_list():
 
 @app.route('/lostpassword', methods=['GET', 'POST'])
 def lostpassword():
-#    return render_template('message.html', text='Обратитесь к администратору лично.')
-    if request.method == 'POST':
-
-
-        username = request.form['username']
-
-        try:
-            doc = Doctor.get(email=username)
-        except:
-            return redirect(url_for('lostpassword', error='Такой электронный адрес не зарегиcтрирован.'))
-        tempsession=Session()
-        tempsession.whose=doc
-        tempsession.beginning=dt.now()
-        tempsession.ip=request.environ.get('HTTP_X_REAL_IP', request.remote_addr)
-
-        tempsession.session_id = uuid4().hex
-        tempsession.save()
-        message={}
-        html = '<p>Здравствуйте %s! Для входа в Эходату пройдите, пожалуйста, по ссылке: <a href="%s"> вход на сайт </a>'
-        message['html'] = html % (doc.name+' '+doc.surname, url_for('lostpassword', temp=tempsession.session_id, _external=True))
-        txt= 'Здравствуйте %s! Для входа в Эходату пройдите, пожалуйста, по ссылке: %s'
-        message['txt'] = txt % (doc.name+' '+doc.surname, url_for('lostpassword', temp=tempsession.session_id, _external=True))
-
-
-        send_email(message['txt'], message['html'], username)
-
-        return render_template('message.html', text= 'Письмо со ссылкой для входа на сайт отправлено. Поменять пароль Вы сможете в личном профиле, когда войдете на сайт с помощью ссылки.')
-
-
-    error = request.args.get('error', '')
-    temp = request.args.get('temp', '')
-    if temp=='':
-        return render_template("lostpassword.html", error=error)
-    else:
-        tempsession = Session.get(session_id=temp)
-        if (dt.now()-tempsession.beginning).seconds<6000:                        # срок действия присланной ссылки в секундах
-            session['username']=tempsession.whose.email
-            return redirect(url_for('profile'))
-        else:
-            return render_template('lostpassword.html', error='Ссылка устарела. Ссылка действительно 10 минут с момента отправки.')
+    # The legacy link-login flow bypassed expiry/revocation and logged bearer tokens.
+    # Recovery is deliberately administrator-mediated until a dedicated reset flow is implemented.
+    return render_template('message.html', text='Для сброса пароля обратитесь к администратору. Администратор может использовать manage.py reset-password.')
 
 
 
@@ -2336,7 +2277,7 @@ def upload_file():
             flash('No selected file')
             return redirect(request.url)
         if file and allowed_file(file.filename):
-            filename = secure_filename(file.filename)
+            filename = unique_secure_filename(file.filename)
             file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
             return redirect(url_for('uploaded_file',
                                     filename=filename))
@@ -2377,12 +2318,12 @@ def load_attachment(aid):
     if mode=='attach':
         filename=oldfilename(att.filename)
         return send_from_directory(app.config['UPLOAD_FOLDER'],\
-            att.filename, as_attachment=True, attachment_filename=filename)
+            att.filename, as_attachment=True, download_name=filename)
     else:
         return send_from_directory(app.config['UPLOAD_FOLDER'], att.filename)
 
 
-@app.route('/deleteattachment/<aid>')
+@app.route('/deleteattachment/<aid>', methods=['GET', 'POST'])
 @login_required
 def delete_attachment(aid):
     att=Attachment.get(id=aid)
@@ -2430,37 +2371,16 @@ def plainprint(text):
 
 
 def send_email(txt, html, address, subj='Письмо от Эходаты'):
-    with open('emails.log', 'a') as f:
-        f.write(str(dt.now()))
-        f.write('\n')
-        f.write(address)
-        f.write('\n')
-        f.write(html)
-        f.write('\n')
-        f.write(txt)
-        f.write('\n==========\n')
-    msg = Message(subject = 'Восстановление пароля', sender='okhotin@tarusa-hospital.ru', recipients= [address])
-    msg.body = txt
-    msg.html = html
+    msg = Message(subject=subj, recipients=[address])
+    msg.body, msg.html = txt, html
     mail.send(msg)
-    return "Sent"
+    return 'Sent'
 
 allowed_tags =list(bleach.ALLOWED_TAGS) + ['p', 'h1', 'h2', 'ul', 'li', 'img']
 bleach.ALLOWED_ATTRIBUTES['img']=['src', 'alt', 'height', 'width']
 
 def sanitize_html(text):
-    code='''<div class="embed-responsive embed-responsive-16by9">
-            <iframe class="embed-responsive-item" src="%s" allowfullscreen></iframe>
-            </div>'''
-
-    youtubes = re.findall('http[s]?://www.youtube(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+', text)
-    textwithoutyoutube = re.sub('http[s]?://www.youtube(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+', 'YOUTUBEEMBED', text)
-    textwithoutyoutube = bleach.linkify(bleach.clean(textwithoutyoutube, tags=allowed_tags))
-
-    for youtube in youtubes:
-        textwithoutyoutube = textwithoutyoutube.replace('YOUTUBEEMBED', code % youtube.replace('watch?v=', 'embed/'), 1)
-
-    return textwithoutyoutube
+    return clean_report_html(text)
 
 app.jinja_env.filters['html'] = sanitize_html
 
@@ -2533,7 +2453,8 @@ def unique_secure_filename(filename, rid=0):    # создает уникаль�
 
 def oldfilename(filename, mode='full'):  # returns filename without prefix, works as shortening filter for jinja
     splitfilename=filename.split('-')
-    if len(splitfilename)>4: old = '-'.join(splitfilename[4:])
+    if re.fullmatch(r'[0-9a-f]{16}', splitfilename[0]): old = '-'.join(splitfilename[1:])
+    elif len(splitfilename)>4: old = '-'.join(splitfilename[4:])
     else: old = filename
     if mode=='short':
         if len(old)>25:
@@ -2574,7 +2495,7 @@ def format_datetime(value, format='medium', relative=''):  # фильтр для
     return babel.dates.format_datetime(value, format, locale='ru')
 
 def markdn(text):
-    return(markdown.markdown(text.replace('  \r', '<br>  \r')))
+    return clean_report_html(markdown.markdown(text.replace('  \r', '<br>  \r')))
 
 def markup(html):
     h=html2text.HTML2Text()
@@ -2586,42 +2507,46 @@ def numofpatients(wid):
 
 def beddays(from_d, to_d=dt(1978,7,18)):
     if to_d==dt(1978,7,18): to_d=dt.now()
-    return relativedelta(dt(to_d.year, to_d.month, to_d.day), dt(from_d.year, from_d.month, from_d.day)).days
+    return (dt(to_d.year, to_d.month, to_d.day) - dt(from_d.year, from_d.month, from_d.day)).days
 
 @app.route('/insertrecord', methods=['GET', 'POST'])
 def insertrecord():
-    if request.method == 'POST':
-        content=request.json
-        username = content['username']
-        password = content['password']
-
-        docs = Doctor.select().where(Doctor.email==username)
-        if docs.count()!=0:
-            doc=docs.get()
-            if check_password(doc.passwordhash, password):
-                recs=Record.delete().where((Record.recorddate==content['recorddate']) &
-                                           (Record.patient==content['patient_id']) &
-                                           (Record.author==doc))
-                recs.execute()
-                rec=Record.create(**content, created=dt.now(), modified=dt.now(), author = doc)
-                return(str(content['patient_id']))
-    return('Unsuccessful')
+    if request.method != 'POST':
+        abort(405)
+    content = request.get_json(silent=True) or {}
+    doc = Doctor.select().where(Doctor.email == content.get('username', '')).first()
+    if not doc or not doc.active or not check_password(doc.passwordhash, content.get('password', '')):
+        abort(401)
+    try:
+        patient = Patient.get_by_id(content['patient_id'])
+        recorddate = dt.fromisoformat(content['recorddate'])
+        fields = {key: str(content.get(key, '')) for key in ['title', 'sort', 'contents', 'data', 'html']}
+        fields['html'] = clean_report_html(fields['html'])
+    except (KeyError, ValueError, Patient.DoesNotExist):
+        abort(400, 'Invalid patient or record date')
+    with db.atomic():
+        if Record.select().where((Record.patient == patient) & (Record.author == doc) & (Record.recorddate == recorddate)).exists():
+            abort(409, 'A record already exists for this patient, author and date; no records were deleted')
+        Record.create(**fields, patient=patient, recorddate=recorddate, created=dt.now(), modified=dt.now(), author=doc)
+    return str(patient.id), 201
 
 
 @app.route('/echoview', methods=['GET', 'POST'])
 def echodata_from_echoview():
     if request.method == 'POST':
-        content=request.json
-        username = content['username']
-        password = content['password']
+        content = request.get_json(silent=True) or {}
+        username = content.get('username', '')
+        password = content.get('password', '')
 
         docs = Doctor.select().where(Doctor.email==username)
         if docs.count()!=0:
             doc=docs.get()
-            if check_password(doc.passwordhash, password):
+            if doc.active and check_password(doc.passwordhash, password):
               auth=1
             else:
-              return('No such user!')
+              abort(401)
+        if docs.count() == 0:
+            abort(401)
     else: return('Not post request')
     fio, dob = content['name'], content['dob']
     ns=signletter(fio)
@@ -2651,8 +2576,8 @@ def echodata_from_echoview():
         pts=pts0
 
     if (len(pts)==0):                 # check for latin names
-        pts=Patient.select().where((Patient.name==fio+' xxx xxx'.split(' ')[1] and
-                                    Patient.surname==fio.split(' ')[0]))
+        pts=Patient.select().where(((Patient.name==(fio+' xxx xxx').split(' ')[1]) &
+                                    (Patient.surname==fio.split(' ')[0])))
 
     fios=[[' '.join([pt.surname, pt.name, pt.fathername]), pt.dob, pt.id] for pt in pts]
     fios_dict={'n':len(fios)}
@@ -2684,4 +2609,43 @@ app.jinja_env.filters['translate'] = translate
 app.jinja_env.filters['dicom_translate'] = dicom_translate
 
 
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'QAZWSXWCFEVRGBTYHNTBGRVCFE')
+
+
+
+@app.route('/healthz')
+def healthz():
+    try:
+        Doctor.select(Doctor.id).limit(1).execute()
+        return jsonify(status='ok')
+    except DatabaseError:
+        return jsonify(status='unavailable'), 503
+
+@app.errorhandler(MappingError)
+def mapping_error(error):
+    return render_template('message.html', text=str(error)), 422
+
+csrf, limiter = install_security(app, db, Doctor, Session)
+app.jinja_env.filters['report_html'] = safe_html
+app.jinja_env.filters['js_html'] = js_html
+
+@app.errorhandler(DicomError)
+def dicom_error(error):
+    return render_template('message.html', text=str(error)), 502
+
+@app.errorhandler(ValueError)
+def invalid_input(error):
+    return render_template('message.html', text='Invalid input: ' + str(error)), 400
+
+# A failed save must not leave an incomplete report or a detached history entry.
+for _name in ['record', 'filltemplateform', 'version', 'filltemplate', 'edittemplate', 'record_duplicate']:
+    app.view_functions[_name] = db.atomic()(app.view_functions[_name])
+
+def validate_email_change(doctor, email):
+    email = email.strip().lower()
+    if '@' not in email:
+        abort(400, 'Invalid email')
+    if email != doctor.email.lower():
+        if email in app.config['admins']:
+            abort(403, 'An administrator email cannot be claimed through profile editing')
+        if Doctor.select().where((fn.LOWER(Doctor.email) == email) & (Doctor.id != doctor.id)).exists():
+            abort(409, 'Email is already registered')

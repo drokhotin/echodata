@@ -1,0 +1,80 @@
+name: echodata
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: echodata
+      MARIADB_USER: echodata
+      MARIADB_PASSWORD_FILE: /run/secrets/db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets: [db_password, db_root_password]
+    volumes:
+      - database:/var/lib/mysql
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks: [database]
+    # Deliberately no published database port.
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
+    environment:
+      DB_HOST: db
+      DB_NAME: echodata
+      DB_USER: echodata
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      SECRET_KEY_FILE: /run/secrets/flask_secret
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Run ./install.sh or scripts/configure.py first}
+      DATA_DIR: /data
+      DICOM_SERVER: ${DICOM_SERVER:-}
+      DICOM_PORT: ${DICOM_PORT:-4242}
+      DICOM_AET: ${DICOM_AET:-ORTHANC}
+      DICOM_CLIENT: ${DICOM_CLIENT:-ECHODATA}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      ENABLE_AI: ${ENABLE_AI:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      ENABLE_LEGACY_API: ${ENABLE_LEGACY_API:-false}
+      TZ: ${TZ:-Europe/Moscow}
+    secrets: [db_password, flask_secret, bootstrap_admin_password]
+    volumes:
+      - uploads:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [database, clinic]
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+networks:
+  database:
+    internal: true
+  clinic: {}
+volumes:
+  database: {}
+  uploads: {}
+secrets:
+  db_password:
+    file: .secrets/db_password
+  db_root_password:
+    file: .secrets/db_root_password
+  flask_secret:
+    file: .secrets/flask_secret
+  bootstrap_admin_password:
+    file: .secrets/bootstrap_admin_password

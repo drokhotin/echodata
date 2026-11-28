@@ -34,7 +34,7 @@ tfoot.report-footer {
      <tr>
         <th class="report-header-cell" >
            <div class="header-info">
-            {{ config.head|safe }}<hr>
+            {{ config.head|report_html }}<hr>
            </div>
          </th>
       </tr>
@@ -43,7 +43,7 @@ tfoot.report-footer {
       <tr>
          <td class="report-footer-cell">
            <div class="footer-info">
-           <hr>{{ config.footer|safe }}
+           <hr>{{ config.footer|report_html }}
            </div>
           </td>
       </tr>
@@ -54,7 +54,7 @@ tfoot.report-footer {
             <div class="main">
              {{ record.patient.surname }} {{ record.patient.name }} {{ record.patient.fathername }},
              {{ record.patient.dob | datetime('age', relative=record.recorddate) }} <span style="float:right;">{{ record.recorddate | datetime('datefull') }}</span><hr>
-             {{ record.html|safe }}
+             {{ record.html|report_html }}
             </div>
           </td>
        </tr>

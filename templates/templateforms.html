@@ -36,7 +36,7 @@
         </td>
         <td>
             <a href="{{ url_for('uploaded_file', filename=templateform.xlsx_file, m='attach') }}"> 
-            {{ ''.join(templateform.xlsx_file.split('-')[4:]) }}</a>
+            {{ templateform.xlsx_file|oldfilename }}</a>
         </td>
         
     </tr>

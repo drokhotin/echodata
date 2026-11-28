@@ -1,8 +1,11 @@
-from pynetdicom import AE, evt
+from pynetdicom import AE, evt, build_role
+import logging
+import os
 from pydicom.dataset import Dataset
 from pynetdicom.sop_class import (
     ComprehensiveSRStorage,
     StudyRootQueryRetrieveInformationModelFind,
+    StudyRootQueryRetrieveInformationModelGet,
     Verification
 )
 from typing import List, Dict, Optional
@@ -24,7 +27,12 @@ def get_studies(server_ip, server_aet, client_aet, port=4242, number=10):
     Returns:
         list: List of study datasets or None if error
     """
+    if not server_ip:
+        raise DicomError('Configure DICOM_SERVER before querying the PACS')
     ae = AE(ae_title=client_aet)
+    ae.acse_timeout = 10
+    ae.dimse_timeout = 30
+    ae.network_timeout = 30
     ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
     
     studies = []
@@ -85,7 +93,12 @@ def has_comprehensive_sr(server_ip, server_aet, study_instance_uid, client_aet='
         bool: True if study contains Comprehensive SR, False otherwise
         int: Number of Comprehensive SRs found (optional - see below)
     """
+    if not server_ip:
+        raise DicomError('Configure DICOM_SERVER before querying the PACS')
     ae = AE(ae_title=client_aet)
+    ae.acse_timeout = 10
+    ae.dimse_timeout = 30
+    ae.network_timeout = 30
     ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
     ae.add_requested_context(ComprehensiveSRStorage)
     
@@ -125,81 +138,102 @@ def has_comprehensive_sr(server_ip, server_aet, study_instance_uid, client_aet='
       
 
 
-def retrieve_comprehensive_srs(
-    server_ip: str,
-    server_aet: str,
-    study_instance_uid: str,
-    client_aet: str = "MY_CLIENT",
-    port: int = 104
-) -> List[Dict]:
-    """Retrieve SRs with complete content extraction"""
-    ae = AE(ae_title=client_aet)
-    ae.add_requested_context(ComprehensiveSRStorage)
-    ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
-    
-    results = []
-    assoc = None
-    
-    try:
-        assoc = ae.associate(server_ip, port, ae_title=server_aet)
-        if not assoc or not assoc.is_established:
-            print("Association failed")
-            return []
-        
-        # Query for SR instances
-        ds = Dataset()
-        ds.QueryRetrieveLevel = "IMAGE"
-        ds.StudyInstanceUID = study_instance_uid
-        ds.Modality = "SR"
-        ds.SOPClassUID = ComprehensiveSRStorage
-        ds.SOPInstanceUID = ""
-        ds.StudyDate = ''
-        ds.StudyDescription = ''
-        ds.PatientName = ''
-        ds.PatientID = ''
-        ds.PatientBirthDate = ''  # (0010,0030) - Format: 'YYYYMMDD'
-        ds.PatientSex = ''        # (0010,0040) - Values: 'M', 'F', 'O' (Other), or empty
-        ds.StationName = ''
-        ds.ManufacturerModelName = ''
-        ds.Manufacturer = ''
-        
-        # Request ALL attributes to get complete content
-        ds.ContentSequence = ''
-        ds.VerificationFlag = ''
-        ds.ContentDate = ''
-        ds.ContentTime = ''
-        
-        responses = assoc.send_c_find(ds, StudyRootQueryRetrieveInformationModelFind)
-        for status, identifier in responses:
-            if status and status.Status in (0xFF00, 0xFF01) and identifier:
-                try:
-                    results.append({
-                        'sop_instance_uid': identifier.SOPInstanceUID,
-                        'content_date': identifier.get('ContentDate', ''),
-                        'content_time': identifier.get('ContentTime', ''),
-                        'verification_status': identifier.get('VerificationFlag', 'UNVERIFIED'),
-                        'study_date': identifier.get('StudyDate', ''),
-                        'study_description': identifier.get('StudyDescription', ''),
-                        'patient_name': identifier.get('PatientName', ''),
-                        'patient_id': identifier.get('PatientID', ''),
-                        'patient_birth_date': identifier.get('PatientBirthDate', ''),
-                        'patient_sex': identifier.get('PatientSex', ''),
-                        'station_name': identifier.get('StationName', ''),
-                        'model_name': identifier.get('ManufacturerModelName', ''),
-                        'manufacturer': identifier.get('Manufacturer', ''),
-                        
-           
+class DicomError(ValueError):
+    pass
 
-                        'content': extract_sr_content(identifier)
-                    })
-                except Exception as e:
-                    print(f"Error processing SR {identifier.SOPInstanceUID}: {str(e)}")
-    
+
+def retrieve_comprehensive_srs(server_ip, server_aet, study_instance_uid, client_aet='ECHODATA', port=104):
+    """Query SR identifiers, then retrieve actual datasets using C-GET/C-STORE.
+
+    Some legacy PACS include ContentSequence in C-FIND responses; retain that
+    compatibility without assuming a standard C-FIND response is a complete SR.
+    """
+    if not server_ip:
+        raise DicomError('Configure DICOM_SERVER before querying the PACS')
+    ae = AE(ae_title=client_aet)
+    ae.acse_timeout, ae.dimse_timeout, ae.network_timeout = 10, 30, 30
+    ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
+    ae.add_requested_context(StudyRootQueryRetrieveInformationModelGet)
+    ae.add_requested_context(ComprehensiveSRStorage)
+    datasets = {}
+    expected = set()
+    def store(event):
+        ds = event.dataset
+        if (str(ds.get('SOPInstanceUID', '')) not in expected or
+                str(ds.get('StudyInstanceUID', '')) != str(study_instance_uid) or
+                not ds.get('ContentSequence')):
+            return 0xC000
+        datasets[str(ds.SOPInstanceUID)] = ds
+        return 0x0000
+    assoc = ae.associate(server_ip, port, ae_title=server_aet,
+                         ext_neg=[build_role(ComprehensiveSRStorage, scp_role=True)],
+                         evt_handlers=[(evt.EVT_C_STORE, store)])
+    if not assoc.is_established:
+        raise DicomError('PACS association failed')
+    try:
+        query = Dataset()
+        query.QueryRetrieveLevel = 'IMAGE'
+        query.StudyInstanceUID = study_instance_uid
+        query.SeriesInstanceUID = ''
+        query.SOPInstanceUID = ''
+        query.Modality = 'SR'
+        query.SOPClassUID = ComprehensiveSRStorage
+        for name in ['StudyDate', 'StudyDescription', 'PatientName', 'PatientID', 'PatientBirthDate',
+                     'PatientSex', 'StationName', 'ManufacturerModelName', 'Manufacturer',
+                     'VerificationFlag', 'ContentDate', 'ContentTime']:
+            setattr(query, name, '')
+        identifiers = []
+        find_complete = False
+        for status, identifier in assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind):
+            if not status:
+                raise DicomError('PACS query timed out')
+            if status.Status in (0xFF00, 0xFF01) and identifier:
+                if len(identifiers) >= 16:
+                    raise DicomError('More than 16 SR instances; narrow the study selection')
+                identifiers.append(identifier)
+            elif status.Status == 0:
+                find_complete = True
+            else:
+                raise DicomError('PACS rejected the SR query')
+        if not find_complete:
+            raise DicomError('PACS query did not complete')
+        for identifier in identifiers:
+            uid = str(identifier.get('SOPInstanceUID', ''))
+            if not uid:
+                raise DicomError('PACS response omitted SOPInstanceUID')
+            if identifier.get('ContentSequence'):
+                datasets[uid] = identifier
+                continue
+            series = identifier.get('SeriesInstanceUID', '')
+            if not series:
+                raise DicomError('PACS response omitted SeriesInstanceUID; cannot retrieve SR')
+            expected.add(uid)
+            retrieve = Dataset()
+            retrieve.QueryRetrieveLevel = 'IMAGE'
+            retrieve.StudyInstanceUID = study_instance_uid
+            retrieve.SeriesInstanceUID = series
+            retrieve.SOPInstanceUID = uid
+            complete = False
+            for status, _ in assoc.send_c_get(retrieve, StudyRootQueryRetrieveInformationModelGet):
+                if not status or status.Status not in (0xFF00, 0xFF01, 0):
+                    raise DicomError('SR retrieval failed; enable C-GET and Storage SCP role negotiation on the PACS')
+                if status.Status == 0:
+                    complete = True
+            if not complete or uid not in datasets:
+                raise DicomError('PACS returned no complete SR dataset')
+        results = []
+        fields = {'sop_instance_uid':'SOPInstanceUID', 'content_date':'ContentDate', 'content_time':'ContentTime',
+                  'verification_status':'VerificationFlag', 'study_date':'StudyDate', 'study_description':'StudyDescription',
+                  'patient_name':'PatientName', 'patient_id':'PatientID', 'patient_birth_date':'PatientBirthDate',
+                  'patient_sex':'PatientSex', 'station_name':'StationName', 'model_name':'ManufacturerModelName', 'manufacturer':'Manufacturer'}
+        for dataset in datasets.values():
+            item = {key: str(dataset.get(tag, '')) for key, tag in fields.items()}
+            item['content'] = extract_sr_content(dataset)
+            results.append(item)
+        return results
     finally:
-        if assoc and assoc.is_established:
-            assoc.release()
-    
-    return results
+        assoc.release()
+
 
 def extract_sr_content(dataset: Dataset) -> Dict:
     """Enhanced SR content extractor that digs into nested structures"""
@@ -291,6 +325,9 @@ def decode(data, context=None):
 # removes duplicates and values that were used to derive derived values (and put them in "derived_from" list in derived value)
 def unique_decode(l):
     decoded = decode(l)
+    if isinstance(decoded, dict):
+        decoded = [decoded]
+    decoded = [item for item in decoded if isinstance(item, dict)]
     unique = []
     derivated = []
 
@@ -323,76 +360,4 @@ def unique_decode(l):
     return(unique)
 
 
-def dicom_to_echo(observations, metadata,
-                  file_path = "/Users/okhotin/Downloads/DICOM_SR_translate.xlsx"):
-
-    #file_path = "/Users/okhotin/Downloads/DICOM_SR_translate.xlsx"
-    df = pd.read_excel(file_path, engine='openpyxl')
-    df = df.fillna('')
-
-    df.columns = df.columns.str.replace('.', ' ')
-    df['code'] = df['code'].str.upper()
-
-    all_fields = [column for column in df.columns if column not in ['code', 'coefficient', 'precision', 'depth', 'priority']]
-    fields_abbr = [''.join([word[0] for word in field.split(' ')]).upper() for field in all_fields]
-
-    fields_dict = dict(zip(fields_abbr, all_fields))
-
-    values = {}
-    all_obs = []
-
-    for index, row in df.iterrows():
-        if row.code.upper()!='NO':
-            if row.fields == '': row.fields = 'FS, M'
-            fields = [fields_dict.get(field.upper(), field) for field in row.fields.replace(' ', '').split(',')]
-            ob = [o for o in observations if all([o.get(field, '') == row.get(field, 2) for field in fields])]
-            if len(ob)>0: 
-                all_obs.append([row.code, ob])
-                if row.code not in values.keys():
-                    values[row.code] = {}
-                    if ob[0].get('Value', '')!='': 
-                        value = float(ob[0].get('Value', ''))
-                        if row.coefficient!='':
-                            value = value * float(row.coefficient)
-                        if row.precision!='':
-                            if int(row.precision)==0:
-                                value = round(value)
-                            else:
-                                value = round(value, int(row.precision))    
-                        else: 
-                            value = round(value, 2-trunc(log10(abs(value))))
-                        values[row.code]['value'] = value
-                        if row.priority!='':
-                            values[row.code]['priority'] = int(row.priority)
-                        values[row.code]['units'] = row.Units
-                        values[row.code]['coefficient'] = row.coefficient
-                    elif row["Finding site"]=='Myocardial wall':
-                        values[row.code]['value'] = row['Cardiac Wall Motion']
-                        values[row.code]['morphology'] = row['Associated Morphology']
-                    else:
-                        values[row.code]['value'] = 'Other'
-                else:
-                    if ob[0].get('Value', '')!='': 
-                        value = float(ob[0].get('Value', ''))
-                        if row.coefficient!='':
-                            value = value * float(row.coefficient)
-                        if row.precision!='':
-                            value = round(value, int(row.precision))
-                        else: 
-                            value = round(value, 2-trunc(log10(abs(value))))
-                        if row.priority!='':
-                            if values[row.code]['priority'] < int(row.priority):
-                                values[row.code]['priority'] = int(row.priority)
-                                values[row.code]['value'] = value
-                        values[row.code]['units'] = row.Units
-                        values[row.code]['coefficient'] = row.coefficient
-
-    echo={}
-    for key in metadata.keys():
-        echo[f"_{key}".upper()]=str(metadata[key])
-    
-    for key in values.keys():
-        echo[str(key)] = values[key]['value']
-
-    return(echo, values)
-
+from dicom_mapping import dicom_to_echo

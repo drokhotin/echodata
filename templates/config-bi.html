@@ -32,14 +32,15 @@
 
 
       </tr>
+      {% if admin %}
+      <tr><td><a href="{{ url_for('dicomsettings') }}" target="right">Настройки DICOM</a></td></tr>
+      <tr><td><a href="{{ url_for('users') }}" target="right">Пользователи</a></td></tr>
       <tr>
               <td> <a href="{{ url_for('dicomconversion') }}" target="right">DICOM конвертер</a> </td>
 
 
       </tr>
-
-
-
+      {% endif %}
   </table>
 {% endblock %}
 

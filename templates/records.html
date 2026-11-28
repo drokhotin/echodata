@@ -73,7 +73,7 @@ function myFunction() {
 
 <script>
     var sortsin = ["{{ '", "'.join(sortsin) | safe }}"];
-    var sortsout = ["{{ '", "'.join(sortsout) |safe }}"];
+    var sortsout = {{ sortsout|tojson }};
     var sortsall = [{% for sort in sorts %} "{{ sort.sort }}", {% endfor %} "*"];
 
 

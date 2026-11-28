@@ -22,7 +22,7 @@ def translit(s, to='rueng'):
 def signletter(fiolat='Familija Imya Otchestvo'):
     ns=' '
     s=fiolat.replace('ph', 'f')
-    s=s.replace('?', '\?')
+    s=s.replace('?', r'\?')
     s=s.replace('k', '[кх]')
     s=s.replace('x', 'ks')
     s=s.replace('i', '[ьыий]')
@@ -45,11 +45,8 @@ def signletter(fiolat='Familija Imya Otchestvo'):
 
 
 
-#path_to_echodata='http://localhost:5000' # development
-path_to_echodata='http://192.168.31.100:8080' #hospital
-
-#path_to_echoview='http://localhost:5001'
-path_to_echoview='http://192.168.31.100:8081' #hospital
-
-echoview_username='echoview@echoview.echoview'
-echoview_password='EcHoViEw'
+import os
+path_to_echodata = os.getenv('ECHODATA_URL', 'http://localhost:8080')
+path_to_echoview = os.getenv('ECHOVIEW_URL', '')
+echoview_username = os.getenv('ECHOVIEW_USERNAME', '')
+echoview_password = os.getenv('ECHOVIEW_PASSWORD', '')
