@@ -73,7 +73,7 @@ def test_password_mismatch_does_not_create_user(client):
 def test_blank_consultation_saves_safe_rich_text(client, patient):
     init_db(e)
     token = login(client)
-    template = e.Template.get(title='Консультация (пустой бланк)')
+    template = e.Template.get(title='Консультация')
     path = f'/filltemplate/{template.id}/{patient.id}'
     page = client.get(path).get_data(as_text=True)
     assert 'nicEdit.js' in page and 'initLegacyEditors' in page

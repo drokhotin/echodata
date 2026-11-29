@@ -10,6 +10,13 @@ PRECEDENCE = {'|': 1, '||': 1, '&': 2, '&&': 2, '=': 3, '==': 3, '!=': 3, '<>': 
 OPERATORS = {'=': '===', '==': '===', '!=': '!==', '<>': '!==', '&': '&&', '|': '||', '^': '**'}
 
 
+def string_literal(value):
+    encoded = json.dumps(str(value))
+    for char in '<>{}':
+        encoded = encoded.replace(char, f'\\u{ord(char):04x}')
+    return encoded
+
+
 class Expression:
     def __init__(self, text):
         self.tokens, self.references, self.position = [], [], 0
@@ -49,7 +56,7 @@ class Expression:
                 raise ValueError('Unbalanced parentheses')
         elif token.startswith("'"):
             # Only quoted literal data, escaped with JSON before inserting in a script.
-            left = json.dumps(token[1:-1].replace("\\'", "'").replace('\\\\', '\\'))
+            left = string_literal(token[1:-1].replace("\\'", "'").replace('\\\\', '\\'))
         elif re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', token):
             if self.peek() == '(':
                 if token not in FUNCTIONS:

@@ -1,0 +1,3 @@
+{% macro template_author(author) -%}
+    {{ ((author.surname ~ ' ' ~ author.name)|trim) or ('Пользователь № ' ~ author.id) }}
+{%- endmacro %}

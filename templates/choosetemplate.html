@@ -1,4 +1,5 @@
 {% extends "basic-0.html" %}
+{% from "template_author.html" import template_author %}
 {% set active_page = "cmes" %}
 
 {% block title %}{{ app_title }}: {{ patient.surname }} {{ patient.name }} {{ patient.fathername }} {% endblock %}
@@ -18,6 +19,7 @@
         <th>
             Тип записи
         </th>
+        <th>Автор</th>
  </tr>
 
 
@@ -30,8 +32,11 @@
         <td>
             {{ template.sort }}
         </td>
+        <td>{{ template_author(template.author) }}</td>
 
     </tr>
+{% else %}
+    <tr><td colspan="3">Нет доступных шаблонов.</td></tr>
 
 {% endfor %}
 

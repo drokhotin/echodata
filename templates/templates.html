@@ -1,4 +1,5 @@
 {% extends "basic-0.html" %}
+{% from "template_author.html" import template_author %}
 {% set active_page = "cmes" %}
 
 {% block title %}{{ app_title }}: список шаблонов{% endblock %}
@@ -9,24 +10,25 @@
 {% block content %}
 
 
-<p><a class='w3-button w3-green' href="/newtemplate" target="right">Создать новый шаблон</a></p>
+<p><a class="w3-button w3-green" href="{{ url_for('newtemplate') }}">Создать новый шаблон</a></p>
 
 <table class="w3-table w3-hoverable w3-striped">
-
-
-
+<thead><tr><th>Название шаблона</th><th>Комментарий</th><th>Автор</th></tr></thead>
 {% for template in templates %}
 
-    <tr onclick="document.getElementById('{{ template.id }}').click()">
-    <a href='{{ url_for('edittemplate', id=template.id) }}' id='{{ template.id }}' target='right'></a>
+    <tr>
         <td>
-            {{ template.title }}
+            {% if template.id in editable_ids %}
+                <a href="{{ url_for('edittemplate', id=template.id) }}">{{ template.title }}</a>
+            {% else %}
+                {{ template.title }}
+            {% endif %}
         </td>
         <td>
-            {{ template.comment }}
+            {{ template.comments }}
         </td>
         <td>
-            {{ template.author.name }} {{ template.author.surname }}
+            {{ template_author(template.author) }}
         </td>
     </tr>
 

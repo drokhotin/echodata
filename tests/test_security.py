@@ -79,7 +79,7 @@ def test_logout_requires_confirmation_and_post(client):
 def test_admin_pages_and_disabled_external_services(client):
     token = login(client)
     assert client.get('/dicomconversion').status_code == 403
-    assert client.get('/newtemplate').status_code == 403
+    assert client.get('/newtemplate').status_code == 200
     assert client.get('/openai/1').status_code == 404
     assert client.post('/echoview', json={'username':'unknown'}).status_code == 404
     assert client.get('/signup').status_code == 403

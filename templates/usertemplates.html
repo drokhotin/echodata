@@ -1,0 +1,29 @@
+{% extends "basic-0.html" %}
+{% from "template_author.html" import template_author %}
+{% block title %}{{ app_title }} — Выбор шаблонов{% endblock %}
+{% block content %}
+<main class="w3-container">
+    <h2>Выбор шаблонов</h2>
+    <p>Отметьте шаблоны и формы, которые хотите видеть при создании записи.</p>
+    {% if saved %}<p role="status">Настройки сохранены.</p>{% endif %}
+    <form method="post">
+        {% for key, label, items in groups %}
+        <fieldset class="w3-margin-bottom">
+            <legend>{{ label }}</legend>
+            {% for item in items %}
+            <input type="hidden" name="{{ key }}_listed" value="{{ item.id }}">
+            <label class="w3-block w3-padding-small">
+                <input type="checkbox" name="{{ key }}" value="{{ item.id }}"
+                       {% if item.id not in hidden.get(key, []) %}checked{% endif %}>
+                {{ item.title }}{% if item.sort %} · {{ item.sort }}{% endif %}
+                <span class="w3-text-grey">· Автор: {{ template_author(item.author) }}</span>
+            </label>
+            {% else %}
+            <p>Нет доступных шаблонов.</p>
+            {% endfor %}
+        </fieldset>
+        {% endfor %}
+        <button class="w3-button w3-green" type="submit">Сохранить</button>
+    </form>
+</main>
+{% endblock %}

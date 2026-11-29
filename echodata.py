@@ -1519,10 +1519,26 @@ def edit_patient(pid):
 
 
 
+def template_visibility_setting():
+    return (Configs.select().where((Configs.author == g.doctor) & (Configs.label == 'template_visibility'))
+            .order_by(Configs.id.desc()).first())
+
+
+def templates_with_author(model):
+    return model.select(model, Doctor).join(Doctor)
+
+
+def visible_new_templates(model, group):
+    query = templates_with_author(model).where(model.active)
+    setting = template_visibility_setting()
+    hidden_ids = json.loads(setting.data).get(group, []) if setting else []
+    return query.where(model.id.not_in(hidden_ids)) if hidden_ids else query
+
+
 @app.route('/newrecord/<id>', methods=['GET', 'POST'])            # выбор нового исследования
 @login_required
 def newrecord(id):
-    templates = Template.select().where(~(Template.sort ** '%бланк%'))
+    templates = [item for item in visible_new_templates(Template, 'legacy') if not is_legacy_print_blank(item.sort)]
     try:
         patient = Patient.get(id=id)
     except:
@@ -1533,7 +1549,7 @@ def newrecord(id):
 @app.route('/newform/<id>', methods=['GET', 'POST'])            # выбор нового исследования/формы (4.0)
 @login_required
 def newform(id):
-    templates = TemplateForm.select()
+    templates = visible_new_templates(TemplateForm, 'excel').order_by(TemplateForm.id.desc())
     try:
         patient = Patient.get(id=id)
     except:
@@ -1545,7 +1561,7 @@ def newform(id):
 @app.route('/chooseform/<id>', methods=['GET', 'POST'])            # завести нового больного
 @login_required
 def chooseform(id):
-    templates = Template.select().where(Template.sort ** '%бланк%')
+    templates = [item for item in visible_new_templates(Template, 'legacy') if is_legacy_print_blank(item.sort)]
     try:
         patient = Patient.get(id=id)
     except:
@@ -1558,8 +1574,9 @@ def chooseform(id):
 @app.route('/templateforms', methods=['GET', 'POST'])            # шаблоны
 @login_required
 def templateforms():
-    templateforms = TemplateForm.select()
-    return render_template("templateforms.html", templateforms=templateforms)
+    templateforms = templates_with_author(TemplateForm)
+    return render_template("templateforms.html", templateforms=templateforms,
+                           can_manage_all=is_admin(app, g.doctor))
 
 
 @app.route('/opentemplateform/<id>', methods=['GET', 'POST'])            # шаблоны
@@ -1586,15 +1603,20 @@ def opentemplateform(id):
 @app.route('/templates', methods=['GET', 'POST'])            # шаблоны
 @login_required
 def templates():
-    templates = Template.select()
-    return render_template("templates.html", templates=templates)
+    templates = list(templates_with_author(Template))
+    editable_ids = {item.id for item in templates if can_edit_legacy_template(item)}
+    return render_template("templates.html", templates=templates, editable_ids=editable_ids)
 
 
 # 29-10-2025 4.0. new and edit templateform
-@app.route('/newtemplateform/<id>', methods=['GET', 'POST'])
-@admin_required
+@app.route('/newtemplateform/<int:id>', methods=['GET', 'POST'])
+@login_required
 def newtemplateform(id=0):
-    template = TemplateForm.get_or_none(TemplateForm.id == id)
+    template = TemplateForm.get_or_none(TemplateForm.id == id) if id else None
+    if id and template is None:
+        abort(404)
+    if template is not None and template.author_id != g.doctor.id and not is_admin(app, g.doctor):
+        abort(403)
     if request.method == 'POST':
         file = request.files.get('file')
         if template is None or (file and file.filename):
@@ -1628,26 +1650,39 @@ def newtemplateform(id=0):
     return render_template('newtemplateform.html', templateform=template or {'title':'', 'sort':'', 'description':'', 'comments':'', 'id':''})
 
 
+def is_legacy_print_blank(sort):
+    return 'бланк' in sort.casefold()
+
+
+def legacy_template_requires_admin(sort):
+    return sort.strip().casefold() == 'json' or is_legacy_print_blank(sort)
+
+
+def can_edit_legacy_template(template):
+    return is_admin(app, g.doctor) or (
+        template.author_id == g.doctor.id and not legacy_template_requires_admin(template.sort))
+
+
+def legacy_template_fields():
+    fields = {key: request.form.get(key, '') for key in ('title', 'sort', 'comments', 'contents')}
+    fields['title'] = fields['title'].strip()
+    fields['sort'] = fields['sort'].strip()
+    if not fields['title'] or len(fields['title']) > 255 or len(fields['sort']) > 255:
+        abort(400, 'Введите название шаблона и проверьте длину названия и типа (до 255 символов).')
+    if legacy_template_requires_admin(fields['sort']) and not is_admin(app, g.doctor):
+        abort(403, 'Типы JSON и «Бланк» может редактировать только администратор.')
+    return fields
+
+
 @app.route('/newtemplate', methods=['GET', 'POST'])            # новый шаблон
 @login_required
 def newtemplate():
     if request.method == 'POST':
-        title = request.form['title']
-        sort = request.form['sort']
-        comments = request.form['comments']
-        contents = request.form['contents']
-        created = dt.now()
-        modified = dt.now()
-        author = g.doctor
-        try:
-            Template.get(title=title)
-            return 'Такой шаблон уже есть!'                   
-        except:
-            pass
-              # вставить проверку шаблона на синтаксическую правильность
-
-        template = Template.create(title=title, sort=sort, comments=comments, contents=contents,\
-            created=created, modified=modified, author=author)
+        fields = legacy_template_fields()
+        if Template.select().where(Template.title == fields['title']).exists():
+            abort(409, 'Такой шаблон уже есть.')
+        now = dt.now()
+        Template.create(**fields, created=now, modified=now, author=g.doctor)
         return redirect(url_for('templates'))
 
     return render_template("newtemplate.html")
@@ -1660,37 +1695,29 @@ def templatesconfig():
 
 
 
-@app.route('/edittemplate/<id>', methods=['GET', 'POST'])            # редактировать старый шаблон
+@app.route('/edittemplate/<int:id>', methods=['GET', 'POST'])            # редактировать старый шаблон
 @login_required
-def edittemplate(id=0):
+def edittemplate(id):
+    template = Template.get_or_none(Template.id == id)
+    if template is None:
+        abort(404)
+    if not can_edit_legacy_template(template):
+        abort(403)
     if request.method == 'POST':
-        title = request.form['title']
-        sort = request.form['sort']
-        comments = request.form['comments']
-        contents = request.form['contents']
-        modified = dt.now()
-        author = g.doctor
-        template_id = request.form['id']
-
-        cur_temp = Template.get(id=template_id)
-
-        Template_old.create(title = cur_temp.title, sort = cur_temp.sort, \
-            comments=cur_temp.comments, contents=cur_temp.contents, \
-            modified=cur_temp.modified, created = cur_temp.created,\
-            author=cur_temp.author, current=cur_temp)
-
-        cur_temp.title = title
-        cur_temp.sort = sort
-        cur_temp.comments = comments
-        cur_temp.contents = contents
-        cur_temp.modified = modified
-        cur_temp.author = author
-        cur_temp.version = cur_temp.version+1
-        cur_temp.save()
-
+        fields = legacy_template_fields()
+        if Template.select().where((Template.title == fields['title']) & (Template.id != id)).exists():
+            abort(409, 'Такой шаблон уже есть.')
+        Template_old.create(title=template.title, sort=template.sort, comments=template.comments,
+            contents=template.contents, modified=template.modified, created=template.created,
+            author=template.author, current=template, active=template.active, version=template.version)
+        for field, value in fields.items():
+            setattr(template, field, value)
+        template.modified = dt.now()
+        template.version += 1
+        template.save()
         return redirect(url_for('edittemplate', id=id))
 
-    return render_template("edittemplate.html", template = Template.get(id=id))
+    return render_template("edittemplate.html", template=template)
 
 
 @app.route('/prefilltemplateform/<tid>/<pid>/<rid>', methods=['GET', 'POST'])
@@ -1870,9 +1897,10 @@ def filltemplate(tid=0, pid=0):
     elif request.method == 'POST'  and template.sort!='JSON':
         data = json.dumps(request.form)
         record = templatedata_to_record(data)
+        observations = record.pop('datarecords')
         rec = Record.create(patient=patient, title=template.title,  sort=template.sort,\
             **record, created=dt.now(), modified=dt.now(), author=g.doctor)
-        for datarec in record['datarecords']:
+        for datarec in observations:
             Datarecord.create(author=g.doctor, patient=patient, record=rec,
                               **datarec, created=dt.now(), modified=dt.now())
         return redirect(url_for('record', rid=rec.id, m='view', n='new'))
@@ -1891,6 +1919,8 @@ def filltemplate(tid=0, pid=0):
 @login_required
 def fillform(tid=0, pid=0):
     template = Template.get(id=tid)
+    if not is_legacy_print_blank(template.sort):
+        abort(404)
     patient = Patient.get(id=pid)
     return render_clinical_template(template.contents, patient=patient, datetime=dt.now())
 
@@ -1911,8 +1941,7 @@ def template_to_form(template, patient=patient, datajson='{}'):
     f_hidden='<input type="hidden" name="{name}" value="{value}">{visible}'
     f_radio ='&nbsp;<label><input type="radio" {checked} name="{name}" value="{value}" ondblclick="this.checked=false">&nbsp;{visible}</label>'
     f_checkbox ='&nbsp;<label><input type="checkbox" {checked} name="{name}" value="{value}">&nbsp;{visible}</label>'
-    f_option = '&nbsp;<option value="{value}">{visible}</option>'
-    f_firstoption = '<select name="{name}">\r\n&nbsp;<option value="{value}">{visible}</option>'
+    f_option = '<option value="{value}" {selected}>{visible}</option>'
     f_text = '&nbsp;<input type="text" name="{name}" value="{value}" size={size}>'
     f_textarea = '<br><textarea name="{name}" rows={rows} style="width:100%">{value}</textarea>'
     f_nondisplayed="""<h4 onclick="showhide('{id}')" style="color:blue;"><span id="{id}s">&#9205;</span> {title}</h4><span id="{id}" style="border-left-style: solid;border-left-color:blue;padding-left:1em;display:none;">"""
@@ -1949,17 +1978,19 @@ def template_to_form(template, patient=patient, datajson='{}'):
             elif line[1:]=='signature': string = g.doctor.signature
             elif line[1:]=='date': string = format_datetime(dt.now(), 'datefull')
             elif line[1:]=='time': string = format_datetime(dt.now(), 'timefull')
-            form.append(f_hidden.format(value = '='+string, name = 'item'+str(i), visible=string.replace('\n', '<br>')))
+            form.append(f_hidden.format(value=html_escape('='+string), name='item'+str(i),
+                                        visible=safe_html(string.replace('\n', '<br>'))))
         elif line[0] in '][':            # открытие или закрытие группы
-            form.append(f_hidden.format(value = line[0], name = 'item'+str(i), visible= line[1:]))
+            form.append(f_hidden.format(value=line[0], name='item'+str(i), visible=safe_html(line[1:])))
         elif line[0] in '>=':            # константы
-            form.append(('<br>' if line[0]=='>' else '')+f_hidden.format(value = line, name = 'item'+str(i), visible= line[1:]))
+            form.append(('<br>' if line[0]=='>' else '')+f_hidden.format(
+                value=html_escape(line), name='item'+str(i), visible=safe_html(line[1:])))
         elif line[0]=='+':
-            form.append(f_checkbox.format(name='item'+str(i), value=line, visible=line[1:],
+            form.append(f_checkbox.format(name='item'+str(i), value=html_escape(line), visible=safe_html(line[1:]),
                         checked=('checked' if yn(data, 'item'+str(i))==line else '')))
         elif line[0]=='-':
             if last == '-': i -= 1
-            form.append(f_radio.format(name='item'+str(i), value=line, visible=line[1:],
+            form.append(f_radio.format(name='item'+str(i), value=html_escape(line), visible=safe_html(line[1:]),
                         checked=('checked' if yn(data, 'item'+str(i))==line else '')))
         elif line[0]=='#':
             form.append(f_text.format(name='item'+str(i), value=html_escape(yn(data, 'item'+str(i))), size=len(line.split('#'))))
@@ -1970,12 +2001,11 @@ def template_to_form(template, patient=patient, datajson='{}'):
                 form.append(f_textarea.format(name = 'item'+str(i), rows=1, value=html_escape(yn(data, 'item'+str(i)))))
         elif line[0]=='\\':
             if last!='\\':
-                form.append(f_firstoption.format(name='item'+str(i), value=line, visible=line[1:],
-                            selected=('selected' if yn(data, 'item'+str(i))==line else '')))
+                form.append(f'<select name="item{i}">')
             else:
-                form.append(f_option.format(name='item'+str(i), value=line, visible=line[1:],
-                            selected=('selected' if yn(data, 'item'+str(i))==line else '')))
-                i=i-1
+                i -= 1
+            form.append(f_option.format(value=html_escape(line), visible=html_escape(line[1:]),
+                                        selected='selected' if yn(data, 'item'+str(i)) == line else ''))
         elif line[0]=='{':
             heading = LegacyTemplateHeading.parse(line)
             form.append(f_hidden.format(value=html_escape(line), name='item'+str(i),
@@ -1984,11 +2014,11 @@ def template_to_form(template, patient=patient, datajson='{}'):
         elif line[0] in ' \r':
             form.append('<br>')
         elif line[0] == '!' and catchdata==0:
-            form.append(f_hidden.format(value = line, name = 'data'+str(i), visible=''))
+            form.append(f_hidden.format(value=html_escape(line), name='data'+str(i), visible=''))
             datafields.append('data'+str(i))
             catchdata=1
         elif line[0] == '(':
-            form.append(f_nondisplayed.format(id='disp'+str(i), title=line[1:]))
+            form.append(f_nondisplayed.format(id='disp'+str(i), title=safe_html(line[1:])))
         elif line[0] == ')':
             form.append('</span>')
 
@@ -1999,6 +2029,8 @@ def template_to_form(template, patient=patient, datajson='{}'):
             i+=1
             last = line[0]
 
+    if last == '\\':
+        form.append('</select>')
     form.append(f_hidden.format(name='fields', value='|'.join(fields), visible=''))
     form.append(f_hidden.format(name='datafields', value='|'.join(datafields), visible=''))
     form.append(f_hidden.format(name='patient_id', value=patient.id, visible=''))
@@ -2328,7 +2360,26 @@ def userprint():
 @app.route('/usertemplates', methods=['GET', 'POST'])
 @login_required
 def usertemplates():
-    return render_template('usertemplates.html')
+    setting = template_visibility_setting()
+    hidden = json.loads(setting.data) if setting else {}
+    groups = [
+        ('legacy', 'Шаблоны (старые)', list(templates_with_author(Template).where(Template.active).order_by(Template.title))),
+        ('excel', 'Формы (новые)', list(templates_with_author(TemplateForm).where(TemplateForm.active).order_by(TemplateForm.title))),
+    ]
+    if request.method == 'POST':
+        for key, _, forms in groups:
+            allowed = {str(form.id): form.id for form in forms}
+            listed = {allowed[value] for value in request.form.getlist(key + '_listed') if value in allowed}
+            checked = {allowed[value] for value in request.form.getlist(key) if value in allowed}
+            hidden[key] = sorted((set(hidden.get(key, [])) - listed) | (listed - checked))
+        if setting is None:
+            setting = Configs(author=g.doctor, label='template_visibility', version=0)
+        setting.data = json.dumps(hidden)
+        setting.date = dt.now()
+        setting.version += 1
+        setting.save()
+        return redirect(url_for('usertemplates', saved=1))
+    return render_template('usertemplates.html', groups=groups, hidden=hidden, saved=request.args.get('saved') == '1')
 
 
 

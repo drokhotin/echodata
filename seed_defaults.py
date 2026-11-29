@@ -12,6 +12,7 @@ from security import is_admin
 MARKER = 'bundled_clinic_defaults_v1'
 WARD_MARKER = 'bundled_soap_ward_v1'
 DEFAULT_HOSPITAL = 'Больница общего профиля штата Тарусючец'
+CONSULTATION_TITLE = 'Консультация'
 SOAP_TEMPLATE = """{S — Субъективно: жалобы и анамнез
 $4
 {O — Объективно: осмотр и результаты обследований
@@ -42,11 +43,16 @@ def install_defaults(e):
     # Upgrade only the untouched default created before the rich-text option.
     # A renamed, edited or deleted template remains under the clinic's control.
     if e.Configs.select().where(e.Configs.label == MARKER).exists():
-        e.Template.update(contents='$RTE').where(
+        stock_consultation = (
             (e.Template.title == 'Консультация (пустой бланк)') &
-            (e.Template.contents == '$9') &
+            (e.Template.contents.in_(('$9', '$RTE'))) &
+            (e.Template.sort == 'консультация') &
             (e.Template.comments == 'Свободный текст консультации.') &
-            (e.Template.version == 1)).execute()
+            (e.Template.version == 1))
+        changes = {e.Template.contents: '$RTE'}
+        if not e.Template.select().where(e.Template.title == CONSULTATION_TITLE).exists():
+            changes[e.Template.title] = CONSULTATION_TITLE
+        e.Template.update(changes).where(stock_consultation).execute()
     author = next((d for d in e.Doctor.select().order_by(e.Doctor.id)
                    if d.active and is_admin(e.app, d)), None)
     if author is None:
@@ -71,8 +77,8 @@ def install_defaults(e):
 
     with e.db.atomic():
         now = datetime.now()
-        if not e.Template.select().where(e.Template.title == 'Консультация (пустой бланк)').exists():
-            e.Template.create(title='Консультация (пустой бланк)', sort='консультация',
+        if not e.Template.select().where(e.Template.title == CONSULTATION_TITLE).exists():
+            e.Template.create(title=CONSULTATION_TITLE, sort='консультация',
                 contents='$RTE', comments='Свободный текст консультации.',
                 created=now, modified=now, author=author)
         if not e.TemplateForm.select().where(e.TemplateForm.title == 'Эхокардиография').exists():

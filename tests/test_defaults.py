@@ -10,7 +10,7 @@ from seed_defaults import MARKER
 def test_defaults_install_and_preserve_user_changes(app):
     init_db(e)
     form = e.TemplateForm.get(title='Эхокардиография')
-    consultation = e.Template.get(title='Консультация (пустой бланк)')
+    consultation = e.Template.get(title='Консультация')
     mapping = e.Configs.get(label='dicom_conversion_table')
     assert consultation.contents == '$RTE'
     assert 'RA_AREA' in form.template_html
@@ -36,6 +36,15 @@ def test_defaults_preserve_existing_uploaded_mapping(app):
                     label='dicom_conversion_table', data='{"filename":"clinic.xlsx"}', date=e.dt.now())
     init_db(e)
     assert json.loads(e.Configs.get(label='dicom_conversion_table').data)['filename'] == 'clinic.xlsx'
+
+
+def test_bundled_consultation_renamed_in_place(app):
+    init_db(e)
+    consultation = e.Template.get(title='Консультация')
+    e.Template.update(title='Консультация (пустой бланк)').where(e.Template.id == consultation.id).execute()
+    init_db(e)
+    assert e.Template.get(title='Консультация').id == consultation.id
+    assert not e.Template.select().where(e.Template.title == 'Консультация (пустой бланк)').exists()
 
 
 def test_defaults_wait_for_an_administrator(app):

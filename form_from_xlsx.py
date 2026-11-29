@@ -2,7 +2,7 @@ import re
 import html
 import bleach
 import pandas as pd
-from formula import Expression
+from formula import Expression, string_literal
 
 locale='ru'
 types_of_coded_fields = ['numeric', 'logical', 'textarea', 'rte', 'text', 'select_one', 'other_starts_with',
@@ -61,17 +61,27 @@ def num(n):
         return('NaN')
 
 
+def escape_template_delimiters(value):
+    return value.replace('{', '&#123;').replace('}', '&#125;')
+
+
 def safe(inp):
-    return(html.escape(str(inp)))
+    return escape_template_delimiters(html.escape(str(inp)))
 
 def clean(user_html):
     clean_html = bleach.clean(
-        user_html,
+        str(user_html),
         tags=["b", "i", "u", "p", "ul", "ol", "li", "a", "br"],
         attributes={"a": ["href", "title"]},
         strip=True
         )
-    return(clean_html)
+    return escape_template_delimiters(clean_html)
+
+
+def select_choices(value):
+    for option in str(value).split(' / '):
+        key, separator, label = option.partition(' | ')
+        yield key, label if separator else key
 
 def check_syntax(df):
     codes=['_AGE', '_GENDER', '_TITLE']
@@ -173,7 +183,7 @@ def html_form_contents(df):
               </label>
 
               <input type="hidden" name="{safe(row.code)}" id="{safe(row.code)}" 
-              value={{{{ echo.get('{safe(row.code)}', {int(row.choices!='')}) }}}}>
+              value="{{{{ echo.get('{safe(row.code)}', {int(row.choices!='')}) }}}}">
 
             </div>
         </div>""")
@@ -202,14 +212,12 @@ def html_form_contents(df):
             </div>
             <div class="w3-col s5">
                <select name='{safe(row.code)}' id='{safe(row.code)}' class="w3-input w3-round w3-small">""")
-                option=0
-                for choice in [option.split(' | ') for option in row.choices.split(' / ')]:
-                    option+=1
+                for option, (key, label) in enumerate(select_choices(row.choices), 1):
                     parameters.append(f"""
-                    <option value='{choice[0]}' 
-                    {{{{  'selected' if ('{choice[0]}'== echo.{safe(row.code)} or 
+                    <option value='{safe(key)}'
+                    {{{{  'selected' if ({string_literal(key)} == echo.{safe(row.code)} or
                     (''==echo.{safe(row.code)} and {option}==1)) else '' }}}} 
-                    class='w3-select w3-border'>{choice[1]}</option>""")
+                    class='w3-select w3-border'>{safe(label)}</option>""")
 
                 parameters.append(f"""
                </select>
@@ -238,7 +246,7 @@ def html_form_contents(df):
         <div class="w3-row-padding">
             <div class="w3-col s12">
 
-            <div class="rte" data-name="{safe(row.code)}">{{{{ echo.{safe(row.code)} | safe }}}}</div>
+            <div class="rte" data-name="{safe(row.code)}">{{{{ echo.{safe(row.code)} | report_html }}}}</div>
             </div>
 
         </div>""")
@@ -248,7 +256,7 @@ def html_form_contents(df):
                 parameters.append(f"""
         <div class="w3-row-padding" id='row_{safe(row.code)}'>
             <input type='hidden' id='hide_{safe(row.code)}' name='hide_{safe(row.code)}' value='{{{{ echo.hide_{safe(row.code)} }}}}'>        
-            <div class="w3-col s12 text-area-sentence" onclick="document.getElementById('{safe(row.textarea)}').value+=
+            <div class="w3-col s12 text-area-sentence" onclick="document.getElementById({safe(string_literal(row.textarea))}).value+=
             document.getElementById('{safe(row.code)}').innerHTML+'\\n';">
             {safe(row.get('prefix', '+') if row.get('prefix', '+') else '+')} 
             <label id='{safe(row.code)}'>{safe(row.parameter)}</label>
@@ -259,7 +267,7 @@ def html_form_contents(df):
                 parameters.append(f"""
         <div class="w3-row-padding" id='row_{safe(row.code)}'>
             <input type='hidden' id='hide_{safe(row.code)}' name='hide_{safe(row.code)}' value='{{{{ echo.hide_{safe(row.code)} }}}}'>        
-            <div class="w3-col s12 text-area-sentence" onclick="appendRTE('{safe(row.textarea)}', '{safe(row.code)}')">
+            <div class="w3-col s12 text-area-sentence" onclick="appendRTE({safe(string_literal(row.textarea))}, '{safe(row.code)}')">
             {safe(row.get('prefix', '+') if row.get('prefix', '+') else '+')} 
             <label id='{safe(row.code)}'>{clean(row.parameter)}</label>
             </div>
@@ -334,7 +342,7 @@ def html_form_contents(df):
                     {{{{ key | translate }}}}: {{{{ parameter | translate }}}} <br>
                   {{% endfor %}}
                 {{% else %}}
-                  {{{{ echo.{safe(row.code)}others | safe }}}}
+                  {{{{ echo.{safe(row.code)}others | report_html }}}}
                 {{% endif %}}
                </div>
 
@@ -467,7 +475,8 @@ def html_printable_contents(df):
                 {% endif %}
                 {% set rows = [] %}""")
  #           parameters.append(f"<h2>{safe(row.parameter)}</h2>")
-            parameters.append(f"""{{% set tab_heading = namespace(heading = '<h2>{safe(row.parameter)}</h2>', heading_shown=false) %}}
+            heading = string_literal(f'<h2>{safe(row.parameter)}</h2>')
+            parameters.append(f"""{{% set tab_heading = namespace(heading = {heading}, shown=false) %}}
              {{% set rows = [] %}}""")
             
 
@@ -570,8 +579,8 @@ def html_printable_contents(df):
                 {{% set block %}}
                 <tr>
                     <td>{safe(row.parameter)}</td>
-                    <td colspan="3">{nl.join([f"{{{{  '{choice[1]}' if '{choice[0]}'== echo.{safe(row.code)} else '' }}}}" for choice 
-                      in [option.split(' | ') for option in row.choices.split(' / ')]])}</td>
+                    <td colspan="3">{nl.join(f"{{{{ {string_literal(label)} if {string_literal(key)} == echo.{safe(row.code)} else '' }}}}"
+                      for key, label in select_choices(row.choices))}</td>
                 </tr>
                 {{% endset %}}
                 {{% set _ = rows.append(block) %}}
@@ -618,7 +627,7 @@ def html_printable_contents(df):
                   {{% set tab_heading.shown = true %}}
                 {{% endif %}}  
                 <div class="description {"columns" if column > 0 else ""}">
-                    <span id='{safe(row.code)}'>{{{{ echo.{safe(row.code)} | safe }}}}</span>
+                    <span id='{safe(row.code)}'>{{{{ echo.{safe(row.code)} | report_html }}}}</span>
                 </div>
                 {{% endif %}}""")
                               
@@ -640,7 +649,7 @@ def html_printable_contents(df):
                   {{% set tab_heading.shown = true %}}
                 {{% endif %}}  
                 <div class="description {"columns" if column > 0 else ""}">
-                    <span id='{safe(row.code)}others'>{{{{ echo.{safe(row.code)}others | safe }}}}</span>
+                    <span id='{safe(row.code)}others'>{{{{ echo.{safe(row.code)}others | report_html }}}}</span>
                 </div>
                 {{% endif %}}""")
             

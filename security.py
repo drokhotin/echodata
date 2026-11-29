@@ -63,7 +63,7 @@ def install_security(app, db, Doctor, Session):
     public = {"static", "healthz", "login", "signup", "lostpassword"}
     api = {"insertrecord", "echodata_from_echoview"}
     disabled = {"init", "test", "getolddb"}
-    admins = {"newtemplate", "edittemplate", "newtemplateform", "dicomconversion",
+    admins = {"dicomconversion",
               "upload_file", "templateform_raw", "users", "ward", "wardsconfig"}
 
     @app.before_request
