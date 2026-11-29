@@ -1,0 +1,9 @@
+{% if warnings %}
+<div class="w3-panel w3-pale-yellow w3-leftbar w3-border-amber" role="status">
+  <p><strong>Предупреждения DICOM</strong></p>
+  <p>Проблемные измерения или строки таблицы пропущены. Сверьте их с исходным SR.</p>
+  <ul>
+    {% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}

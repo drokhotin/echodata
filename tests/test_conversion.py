@@ -65,6 +65,29 @@ def test_units_checked_even_when_not_in_matching_fields(monkeypatch):
         m.dicom_to_echo([observation(Units='mm2')],{},'unused')
 
 
+def test_warn_and_skip_invalid_rows_and_measurements(monkeypatch):
+    mapping(monkeypatch, [
+        row(coefficient=3),
+        row(code='LV_DIA_EE_LAT', measurement='E/e lateral', Units='1'),
+        row(code='CONFLICTING', measurement='Conflicting'),
+        row(code='INVALID_NUMBER', measurement='Invalid number'),
+        row(code='VALID', measurement='Valid'),
+    ])
+    warnings = []
+    echo, details = m.dicom_to_echo([
+        observation(), observation(measurement='E/e lateral', Units='cm/s'),
+        observation(measurement='Conflicting', Value=30), observation(measurement='Conflicting'),
+        observation(measurement='Invalid number', Value='bad'), observation(measurement='Valid'),
+    ], {}, 'unused', warnings=warnings)
+    assert echo == {'VALID': 41.8}
+    assert list(details) == ['VALID']
+    assert len(warnings) == 4
+    assert 'RA_AREA' in warnings[0]
+    assert 'Row 3 (LV_DIA_EE_LAT)' in warnings[1] and 'SR: cm/s, expected: 1' in warnings[1]
+    assert 'INVALID_NUMBER' in warnings[2] and 'nonnumeric' in warnings[2]
+    assert 'CONFLICTING' in warnings[3] and 'conflicting' in warnings[3]
+
+
 @pytest.mark.parametrize('value',[float('nan'),float('inf'),'bad'])
 def test_invalid_measurement_rejected(monkeypatch,value):
     mapping(monkeypatch,[row()])

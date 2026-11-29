@@ -1,0 +1,10 @@
+{% macro print_header(config, separator=false) %}
+  {% set custom_header = config.head|report_html %}
+  {% if custom_header|striptags|trim or '<img' in custom_header or '<hr' in custom_header %}
+    {{ custom_header }}
+    {% if separator %}<hr>{% endif %}
+  {% elif config.hospital or config.ward %}
+    <div class="clinic-print-default">{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>
+    {% if separator %}<hr>{% endif %}
+  {% endif %}
+{% endmacro %}

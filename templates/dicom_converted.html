@@ -3,6 +3,8 @@
 {% block content %}
 <h1>Преобразованные измерения</h1>
 <p><a href="{{ url_for('dicom_sr_report', uuid=uid) }}">Исходные измерения DICOM</a></p>
+{% include 'dicom_import_warnings.html' %}
+{% if not values %}<p>Подходящих измерений нет.</p>{% endif %}
 <table class="w3-table w3-bordered">
   <tr><th>Код формы</th><th>Исходное значение</th><th>Исходные единицы</th><th>Коэффициент</th><th>Результат</th><th>Единицы результата</th><th>Строка таблицы</th><th>Приоритет</th></tr>
   {% for code, item in values.items() %}

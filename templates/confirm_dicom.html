@@ -10,9 +10,11 @@
   <tr><th>Исследование</th><td>{{ draft.template.title }}</td><td>{{ metadata.study_date }} {{ metadata.study_description }}</td></tr>
 </table>
 <p>Будет перенесено измерений: {{ values|length }}.</p>
+{% include 'dicom_import_warnings.html' %}
+{% if not values %}<p>Подходящих измерений нет. Форму можно открыть и заполнить вручную.</p>{% endif %}
 <form method="post">
   <input type="hidden" name="draft" value="{{ draft.token }}">
   <label><input type="checkbox" name="confirm_patient" value="yes" required> Это исследование выбранного пациента</label>
-  <p><button class="w3-button w3-green" type="submit">Перенести измерения</button></p>
+  <p><button class="w3-button w3-green" type="submit">{{ 'Перенести измерения' if values else 'Открыть форму' }}</button></p>
 </form>
 {% endblock %}

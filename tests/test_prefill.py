@@ -1,5 +1,6 @@
 import json
 import pandas as pd
+import pytest
 from conftest import e, login, csrf_token
 import dicom_mapping as mapping
 
@@ -14,29 +15,45 @@ def setup_form(patient):
         return form
 
 
-def test_latin_name_can_be_confirmed_for_cyrillic_patient(client,patient,monkeypatch):
+@pytest.mark.parametrize('valid_measurement', [True, False])
+def test_latin_name_can_be_confirmed_for_cyrillic_patient(client,patient,monkeypatch,valid_measurement):
     form=setup_form(patient)
     login(client)
     monkeypatch.setattr(e,'retrieve_comprehensive_srs',lambda **kwargs:[{
         'patient_name':'Ivanov^Ivan^Ivanovich','patient_birth_date':'19600102','patient_sex':'M',
         'study_date':'20260101','content':{'observations':[]}}])
-    monkeypatch.setattr(e,'unique_decode',lambda observations:[{'Value':41.78}])
-    monkeypatch.setattr(e,'dicom_to_echo',lambda *a,**k:({'RA_AREA':41.8,'_PATIENT_NAME':'Ivanov^Ivan^Ivanovich'}, {'RA_AREA':{'value':41.8}}))
+    observations = [{'measurement':'E/e lateral', 'Units':'cm/s', 'Value':10}]
+    if valid_measurement:
+        observations.append({'measurement':'RA Area', 'Units':'cm2', 'Value':41.78})
+    monkeypatch.setattr(e,'unique_decode',lambda _: observations)
+    monkeypatch.setattr(mapping.pd, 'read_excel', lambda *args, **kwargs: pd.DataFrame([
+        {'code':'RA_AREA', 'measurement':'RA Area', 'coefficient':1, 'precision':1,
+         'fields':'M', 'Finding.Site':'', 'Units':'cm2'},
+        {'code':'LV_DIA_EE_LAT', 'measurement':'E/e lateral', 'coefficient':1, 'precision':1,
+         'fields':'M', 'Finding.Site':'', 'Units':'1'},
+    ]))
     path=f'/prefilltemplateform/{form.id}/{patient.id}/0'
     response=client.get(path+'?UUID=1.2.3')
     assert response.status_code==200
     assert 'Ivanov' in response.get_data(as_text=True) and 'Иванов' in response.get_data(as_text=True)
+    assert 'LV_DIA_EE_LAT' in response.text and 'SR: cm/s, expected: 1' in response.text
+    button_label = 'Перенести измерения' if valid_measurement else 'Открыть форму'
+    assert button_label in response.text
+    preview = client.get('/dicom_sr_report_converted/1.2.3')
+    assert preview.status_code == 200 and 'LV_DIA_EE_LAT' in preview.text
     with client.session_transaction() as session:
         assert 'echo_data' not in session
         assert 'Ivanov' not in str(dict(session))
     with e.db.connection_context():
         draft=e.PrefillDraft.get()
+        assert 'LV_DIA_EE_LAT' not in json.loads(draft.payload)
     token=csrf_token(client)
     assert client.post(path,data={'csrf_token':token,'draft':draft.token}).status_code==400
     result=client.post(path,data={'csrf_token':token,'draft':draft.token,'confirm_patient':'yes'})
     assert result.status_code==302
     result=client.get(result.location)
-    assert result.status_code==200 and '41.8' in result.get_data(as_text=True)
+    assert result.status_code == 200
+    assert ('41.8' in result.text) == valid_measurement
     with e.db.connection_context():
         assert e.PrefillDraft.select().count()==0
 

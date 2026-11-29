@@ -464,8 +464,10 @@ def dicom_sr_report_raw(uuid):
     filename = json.loads(conf.data).get('filename', '') if conf else ''
     if not filename:
         abort(400, 'Upload a DICOM conversion table first')
-    echo, values = dicom_to_echo(observations, metadata, os.path.join(app.config['UPLOAD_FOLDER'], filename))
-    return render_template('dicom_converted.html', echo=echo, values=values, uid=uuid)
+    warnings = []
+    echo, values = dicom_to_echo(observations, metadata, os.path.join(app.config['UPLOAD_FOLDER'], filename),
+                                warnings=warnings)
+    return render_template('dicom_converted.html', echo=echo, values=values, uid=uuid, warnings=warnings)
 
 
 ## dicomconversion table upload
@@ -1720,12 +1722,13 @@ def prefilltemplateform(tid='0', pid='0', rid='0'):
         filename = json.loads(conf.data).get('filename', '')
         if not filename:
             abort(400, 'No DICOM conversion table')
-        echo, values = dicom_to_echo(observations, metadata, file_path=os.path.join(app.config['UPLOAD_FOLDER'], filename))
-        if not values:
-            abort(422, 'No measurements matched the conversion table')
+        warnings = []
+        echo, values = dicom_to_echo(observations, metadata, os.path.join(app.config['UPLOAD_FOLDER'], filename),
+                                    warnings=warnings)
         draft = PrefillDraft.create(token=uuid4().hex, author=g.doctor, patient=patient, template=template,
                                    payload=json.dumps(echo))
-        return render_template('confirm_dicom.html', draft=draft, patient=patient, metadata=metadata, values=values)
+        return render_template('confirm_dicom.html', draft=draft, patient=patient, metadata=metadata,
+                               values=values, warnings=warnings)
     studies = get_studies(get_dicom_settings()['dicom_server'], get_dicom_settings()['dicom_aet'], get_dicom_settings()['dicom_client'], port=get_dicom_settings()['dicom_port'])
     return render_template('dicom_studies_select.html', studies=studies or [])
 
@@ -1818,8 +1821,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
     else: # request not post
         try:
             rec = Record.get(id=rid)
-            if not echo:
-                echo = json.loads(rec.data)
+            echo = {**json.loads(rec.data), **echo}
         except:
             rec={'recorddate': dt.now(),
                  'title': templateform.title, 

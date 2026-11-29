@@ -1,4 +1,5 @@
 {% extends "basic-0.html" %}
+{% from "print_header.html" import print_header %}
 
 {% block title %} {% endblock %}
 
@@ -14,7 +15,7 @@
 
 {% block content %}
 <table class="status-report w3-container w3-small" style="margin-right:5em;">
-<thead><tr><td class="print-header">{% if config.hospital or config.ward %}<div>{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>{% endif %}{{ config.head|report_html }}{% if config.head or config.hospital or config.ward %}<hr>{% endif %}</td></tr></thead>
+<thead><tr><td class="print-header">{{ print_header(config, separator=true) }}</td></tr></thead>
 <tfoot><tr><td class="print-footer">{% if config.footer %}<hr>{% endif %}{{ config.footer|report_html }}</td></tr></tfoot>
 <tbody><tr><td><div class="w3-container w3-small">
              Пациент: {{ status.patient.surname }} {{ status.patient.name }} {{ status.patient.fathername }},
