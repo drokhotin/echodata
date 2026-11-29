@@ -10,13 +10,13 @@ def test_saved_status_renders_template_sections_as_headings(client, patient):
     assessment = 'A — Оценка состояния: "контроль" < 5'
     plan = 'P — План'
     template = e.Template.create(
-        title='SOAP', sort='клиника', contents=f'{{{assessment}\n$4\n{{{plan}\n$4',
+        title='SOAP', sort='клиника', contents=f'{{{assessment}\n$4\n{{small}} {plan}\n$4',
         comments='', created=now, modified=now, author=doctor)
     ward = e.Ward.create(title='Отделение', description='', template=template, locations='101 1')
     saved_data = json.dumps({
         'fields': 'item0|item1|item2|item3', 'datafields': '',
         'item0': '{' + assessment, 'item1': 'Текст оценки',
-        'item2': '{' + plan, 'item3': 'Текст плана',
+        'item2': '{small} ' + plan, 'item3': 'Текст плана',
         '_status_complete': True,
     })
     status = e.Status.create(
@@ -28,13 +28,16 @@ def test_saved_status_renders_template_sections_as_headings(client, patient):
     reopened = client.get(f'/status/{status.id}')
     assert reopened.status_code == 200
     assert '<h3><a name="tit1">A — Оценка состояния: &quot;контроль&quot; &lt; 5</a></h3>' in reopened.text
-    assert '<h3><a name="tit2">P — План</a></h3>' in reopened.text
+    small_plan = '<h3 class="status-heading-small">P — План</h3>'
+    assert """<h3 class='status-heading-small'><a name="tit2">P — План</a></h3>""" in reopened.text
+    assert '/static/css/status-headings.css' in reopened.text
 
     printed = client.get(f'/printstatus/{status.id}')
     assert printed.status_code == 200
     assert f'<h3>{assessment}</h3>' in unescape(printed.text)
-    assert '<h3>P — План</h3>' in printed.text
-    assert printed.text.index('Текст оценки') < printed.text.index('<h3>P — План</h3>')
+    assert '/static/css/status-headings.css' in printed.text
+    assert small_plan in printed.text
+    assert printed.text.index('Текст оценки') < printed.text.index(small_plan)
     assert '<p>Текст плана</p>' in printed.text
     assert '<h3>' not in e.templatedata_to_record(saved_data)['contents']
 
@@ -43,7 +46,7 @@ def test_status_completion_adds_patient_records_and_draft_saves_do_not(client, p
     doctor = e.Doctor.get(email='doctor@example.test')
     now = e.dt.now()
     template = e.Template.create(
-        title='SOAP', sort='клиника', contents='{A — Оценка состояния\n!Оценка|||||\n$4',
+        title='SOAP', sort='клиника', contents='{large} A — Оценка состояния\n!Оценка|||||\n$4',
         comments='', created=now, modified=now, author=doctor)
     ward = e.Ward.create(title='Отделение', description='', template=template, locations='101 1')
     status = e.Status.create(
@@ -57,7 +60,7 @@ def test_status_completion_adds_patient_records_and_draft_saves_do_not(client, p
     def submit(action, note):
         response = client.post(path, data={
             'csrf_token': token, 'action': action, 'room': '101', '101bed': '1',
-            'fields': 'item0|item1', 'item0': '{A — Оценка состояния', 'item1': note,
+            'fields': 'item0|item1', 'item0': '{large} A — Оценка состояния', 'item1': note,
             'datafields': 'data1', 'data1': '!Оценка|||||',
         }, follow_redirects=True)
         assert response.status_code == 200
@@ -71,7 +74,14 @@ def test_status_completion_adds_patient_records_and_draft_saves_do_not(client, p
     completed = submit('complete', 'Первая завершённая запись')
     first = records.get()
     assert f'updateRecordList({first.id}, true)' in completed.text
-    assert '<h3>A — Оценка состояния</h3>' in first.html
+    large_assessment = '<h3 class="status-heading-large">A — Оценка состояния</h3>'
+    assert large_assessment in first.html
+    assert '{large}' not in first.contents
+    for endpoint in ('record', 'recordprint'):
+        saved_report = client.get(f'/{endpoint}/{first.id}')
+        assert saved_report.status_code == 200
+        assert large_assessment in saved_report.text
+        assert '/static/css/status-headings.css' in saved_report.text
     assert e.Datarecord.get(record=first).text == 'Первая завершённая запись'
     assert 'Первая завершённая запись' in client.get(f'/printstatus/{status.id}').text
     assert client.get(completed.request.path, query_string={'saved': 'complete'}).status_code == 200

@@ -3,6 +3,10 @@
 
 {% block title %}{{ app_title }}: госпитализировать{% endblock %}
 
+{% block style %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/status-headings.css') }}">
+{% endblock %}
+
 {% block body_attrs %} onload="selectrow('{{ status.id }}');" {% endblock %}
 
 {% block script %}
@@ -64,7 +68,7 @@
 
 
 
-    {{ form|safe }}
+    <div class="status-content">{{ form|safe }}</div>
 
 
     {% if saved %}<p class="w3-panel w3-pale-green" role="status">Изменения сохранены как черновик.</p>{% endif %}

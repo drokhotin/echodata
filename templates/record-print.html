@@ -5,6 +5,9 @@
 {% block body_attrs %} onload="myPrint()"{% endblock %}
 
 {% block style %}
+{% if record.sort == 'статус' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/status-headings.css') }}">
+{% endif %}
 <style>
 
 
@@ -55,7 +58,11 @@ tfoot.report-footer {
             <div class="main">
              {{ record.patient.surname }} {{ record.patient.name }} {{ record.patient.fathername }},
              {{ record.patient.dob | datetime('age', relative=record.recorddate) }} <span style="float:right;">{{ record.recorddate | datetime('datefull') }} · {{ record.recorddate | datetime('timefull') }}</span><hr>
+             {% if record.sort == 'статус' %}
+             <div class="status-content">{{ record.html|report_html }}</div>
+             {% else %}
              {{ record.html|report_html }}
+             {% endif %}
             </div>
           </td>
        </tr>

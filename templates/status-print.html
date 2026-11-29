@@ -2,11 +2,12 @@
 
 {% block title %} {% endblock %}
 
-{% block style %}<style>
+{% block style %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/status-headings.css') }}">
+<style>
 .status-report { width:100%; border-collapse:collapse; }
 .status-report thead { display:table-header-group; }
 .status-report tfoot { display:table-footer-group; }
-.status-body h3 { break-after:avoid-page; }
 </style>{% endblock %}
 
 {% block body_attrs %} onload="myPrint()"{% endblock %}
@@ -21,7 +22,7 @@
              [{{ status.ward.title }}, {{ status.location }}]
 
              <span style="float:right;">{{ record.recorddate | datetime('full') }}</span><hr>
-             <div class="status-body">{{ record.html|report_html }}</div>
+             <div class="status-content">{{ record.html|report_html }}</div>
              <hr>
              {{ status.whomodified.signature|e|replace('\n','<br>') }}
 

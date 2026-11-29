@@ -1975,8 +1975,9 @@ def template_to_form(template, patient=patient, datajson='{}'):
                             selected=('selected' if yn(data, 'item'+str(i))==line else '')))
                 i=i-1
         elif line[0]=='{':
+            heading = LegacyTemplateHeading.parse(line)
             form.append(f_hidden.format(value=html_escape(line), name='item'+str(i),
-                visible=f'<h3><a name="tit{titles}">{html_escape(line[1:])}</a></h3>'))
+                visible=heading.to_html(anchor=titles)))
             titles+=1
         elif line[0] in ' \r':
             form.append('<br>')
@@ -2005,6 +2006,22 @@ def template_to_form(template, patient=patient, datajson='{}'):
 
 class LegacyTemplateHeading(NamedTuple):
     title: str
+    size: str = ''
+
+    @classmethod
+    def parse(cls, line):
+        size, separator, title = line[1:].partition('}')
+        if separator and size in ('small', 'large'):
+            return cls(title.strip(), size)
+        return cls(line[1:])
+
+    def to_html(self, anchor=None):
+        label = html_escape(self.title)
+        if anchor is not None:
+            label = f'<a name="tit{anchor}">{label}</a>'
+        # Legacy text formatting doubles double quotes before Markdown conversion.
+        size_class = f" class='status-heading-{self.size}'" if self.size else ''
+        return f'<h3{size_class}>{label}</h3>'
 
 
 def format_legacy_record_text(fragments):
@@ -2047,7 +2064,7 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         elif s[0]=='>' or s[0]=='=' or s[0]=='@':
             strings[-1].append(('\n' if s[0]=='>' else '')+s[1:])
         elif s[0]=='{':
-            strings[-1].append(LegacyTemplateHeading(s[1:]))
+            strings[-1].append(LegacyTemplateHeading.parse(s))
         elif s[0]=='+' or s[0]=='-':
             if last=='+' or last=='\\': strings[-1][-1]=strings[-1][-1]+' '
             strings[-1].append(s[1:]+' ')
@@ -2069,7 +2086,7 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         for fragment in section:
             if isinstance(fragment, LegacyTemplateHeading):
                 plain_fragments.append(f'\n\n{fragment.title}\n')
-                report_fragments.append(f'\n\n<h3>{html_escape(fragment.title)}</h3>\n\n')
+                report_fragments.append(f'\n\n{fragment.to_html()}\n\n')
             else:
                 plain_fragments.append(fragment)
                 report_fragments.append(fragment)

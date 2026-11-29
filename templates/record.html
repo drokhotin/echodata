@@ -7,11 +7,9 @@
 
 
 {% block style %}
-
-<style>
-
-</style>
-
+{% if record.sort == 'статус' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/status-headings.css') }}">
+{% endif %}
 {% endblock %}
 {% block script %}
 
@@ -59,12 +57,13 @@
 
 
 <hr>
-{{ '<textarea name="contents" id="contents" style="margin:5px;height:70%;width:100%;" oninput="abbrev()">'|safe
-   if (mode in ['markup', 'html'])
-   else '<div id="contents" class="w3-container w3-border w3-border-green w3-pale-green" style="overflow:auto; height:70%;width:100%;">'|safe }}
-{{ record.html|report_html if mode == 'view' else (record.html if mode == 'html' else record.html|markup) }}
-
-{{ '</textarea>'|safe if mode in ['html', 'markup'] else '</div>'|safe }}
+{% if mode in ['markup', 'html'] %}
+<textarea name="contents" id="contents" style="margin:5px;height:70%;width:100%;" oninput="abbrev()">{{ record.html if mode == 'html' else record.html|markup }}</textarea>
+{% else %}
+<div id="contents" class="w3-container w3-border w3-border-green w3-pale-green{% if record.sort == 'статус' %} status-content{% endif %}" style="overflow:auto; height:70%;width:100%;">
+    {{ record.html|report_html if mode == 'view' else record.html|markup }}
+</div>
+{% endif %}
 
 
 
