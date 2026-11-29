@@ -34,6 +34,7 @@ tfoot.report-footer {
      <tr>
         <th class="report-header-cell" >
            <div class="header-info">
+            {% if config.hospital or config.ward %}<div class="clinic-print-default">{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>{% endif %}
             {{ config.head|report_html }}<hr>
            </div>
          </th>
@@ -53,7 +54,7 @@ tfoot.report-footer {
          <td class="report-content-cell">
             <div class="main">
              {{ record.patient.surname }} {{ record.patient.name }} {{ record.patient.fathername }},
-             {{ record.patient.dob | datetime('age', relative=record.recorddate) }} <span style="float:right;">{{ record.recorddate | datetime('datefull') }}</span><hr>
+             {{ record.patient.dob | datetime('age', relative=record.recorddate) }} <span style="float:right;">{{ record.recorddate | datetime('datefull') }} · {{ record.recorddate | datetime('timefull') }}</span><hr>
              {{ record.html|report_html }}
             </div>
           </td>

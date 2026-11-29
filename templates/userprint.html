@@ -24,8 +24,13 @@
 
 
 <form method="post" class="w3-container">
-<h2>Конфигурация</h2>
-Конфигурация используется при печати заключений и выборе шаблонов для исследований.
+<h2>Личные настройки печати</h2>
+{% if saved %}<p class="w3-panel w3-pale-green" role="status">Настройки сохранены.</p>{% endif %}
+
+<p><label><input type="checkbox" name="use_private" {% if use_private %}checked{% endif %}>
+Использовать мои личные настройки печати вместо настроек клиники</label></p>
+<p>Настройки клиники: {{ clinic_config.hospital }}{% if clinic_config.ward %}, {{ clinic_config.ward }}{% endif %}.
+{% if use_private %}Сейчас используются ваши личные настройки.{% else %}Сейчас используются настройки клиники.{% endif %}</p>
 
     <p>Название учреждения:
     <p><input type=text name=hospital value="{{ config.hospital }}" style="width:100%" id=hospital>
@@ -38,8 +43,6 @@
     <p><textarea name=footer style="height:20%;width:100%" id=footer>{{ config.footer }}</textarea>
 
 
-
-    <p><input type=checkbox name=default value='true' {{ 'checked' if config.default }}> Использовать в качестве основного
 
     <p><input type=submit value=Сохранить></p>
 

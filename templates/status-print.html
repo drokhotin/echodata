@@ -2,26 +2,30 @@
 
 {% block title %} {% endblock %}
 
+{% block style %}<style>
+.status-report { width:100%; border-collapse:collapse; }
+.status-report thead { display:table-header-group; }
+.status-report tfoot { display:table-footer-group; }
+.status-body h3 { break-after:avoid-page; }
+</style>{% endblock %}
+
 {% block body_attrs %} onload="myPrint()"{% endblock %}
 
-{% block style %}
-{% endblock %}
-
-
-
 {% block content %}
-<div class="w3-container w3-small" style="margin-right:5em;">
+<table class="status-report w3-container w3-small" style="margin-right:5em;">
+<thead><tr><td class="print-header">{% if config.hospital or config.ward %}<div>{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>{% endif %}{{ config.head|report_html }}{% if config.head or config.hospital or config.ward %}<hr>{% endif %}</td></tr></thead>
+<tfoot><tr><td class="print-footer">{% if config.footer %}<hr>{% endif %}{{ config.footer|report_html }}</td></tr></tfoot>
+<tbody><tr><td><div class="w3-container w3-small">
              Пациент: {{ status.patient.surname }} {{ status.patient.name }} {{ status.patient.fathername }},
              {{ status.patient.dob | datetime('age') }}
-             [{{ status.ward.title }}, [{{ status.location }}]
+             [{{ status.ward.title }}, {{ status.location }}]
 
              <span style="float:right;">{{ record.recorddate | datetime('full') }}</span><hr>
-             {{ record.html|replace("Назначения",'<div style="page-break-inside:avoid;">Назначения',1)|safe }}
-             </div>
+             <div class="status-body">{{ record.html|report_html }}</div>
              <hr>
-             {{ status.whomodified.signature | replace('\n','<br>') | safe }}
+             {{ status.whomodified.signature|e|replace('\n','<br>') }}
 
-</div>
+</div></td></tr></tbody></table>
 <script>
 
 function myPrint() {

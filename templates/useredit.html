@@ -22,6 +22,20 @@ function validateForm() {
 }
 </script>
 
+<form method="post" class="w3-container w3-padding-16">
+    <label for="default-ward">Отделение по умолчанию</label>
+    <select id="default-ward" name="default_ward" class="w3-select w3-border"
+            onchange="this.form.requestSubmit()">
+        <option value="" {% if not default_ward_id %}selected{% endif %}>
+            Показывать список отделений
+        </option>
+        {% for item in active_wards %}
+        <option value="{{ item.id }}" {% if default_ward_id == item.id|string %}selected{% endif %}>{{ item.title }}</option>
+        {% endfor %}
+    </select>
+    {% if ward_saved %}<p role="status">Настройка сохранена.</p>{% endif %}
+</form>
+
 <form name='entrance' onsubmit="return validateForm();" method="post" class='w3-container w3-card'>
 
 <p>Имя (можно указать только имя или имя и отчество): </p><p><input type='text' name='name' value='{{ doc.name }}'></p>

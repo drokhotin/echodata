@@ -1,75 +1,55 @@
 {% extends "basic-0.html" %}
 {% set active_page = "ward" %}
 
-{% block title %}{{ app_title }}: установки отделения{% endblock %}
-{% block head %}
-
-{% endblock %}
+{% block title %}{{ app_title }}: настройки отделения{% endblock %}
 {% block content %}
 
-
-
-{% if ward is defined %}
-    {% set title=ward.title %}
-    {% set description = ward.description %}
-    {% set temaplateid = ward.template.id %}
-    {% set chiefid = chief %}
-    {% set locations = ward.locations %}
-    {% set active = ward.active %}
-{% else %}
-    {% set temaplateid = 0 %}
-    {% set chiefid = 0 %}
-{% endif %}
-
-{% if active == False %}
-<h2 class='w3-red'>Исследование удалено!</h2>
-
+{% if ward and not ward.active %}
+<h2 class="w3-red">Отделение удалено</h2>
 {% endif %}
 
 <form method="post" class="w3-container w3-card-4 w3-light-grey w3-text-blue w3-margin">
+    <p><label for="ward-title">Название (кратко)</label>
+    <input type="text" id="ward-title" name="title" value="{{ ward.title if ward else '' }}" class="w3-input w3-border"></p>
+    <p><label for="ward-description">Описание</label>
+    <textarea id="ward-description" name="description" rows="3" class="w3-input w3-border">{{ ward.description if ward else '' }}</textarea></p>
 
-
-    <p><input type=text name=title value="{{ title }}"  class="w3-input w3-border">
-    <label>Название (кратко)</label>
-    <p><textarea name=description style="height:20%;" class="w3-input w3-border">
-        {{- description -}}
-    </textarea>
-    <label>Описание</label>
-
-    <select name=template  class="w3-select">
+    <p><label for="ward-template">Шаблон статуса</label>
+    <select id="ward-template" name="template" class="w3-select" required aria-describedby="ward-template-source">
+        <option value="" disabled {% if not current_template_id %}selected{% endif %}>Выберите шаблон</option>
+        {% if legacy_template %}
+            <option value="{{ legacy_template.id }}" selected>{{ legacy_template.title }} (текущий шаблон)</option>
+        {% endif %}
         {% for template in templates %}
-            <option value={{ template.id }} {{ 'selected' if templateid == template.id }}>
-                {{ template.title }}
+            <option value="{{ template.id }}" {% if current_template_id == template.id %}selected{% endif %}>
+                {{ template.title }} · {{ template.sort|trim|capitalize }}
             </option>
         {% endfor %}
-    </select>
-    <label>Шаблон</label>
-
-    <select name=chief  class="w3-select">
-        {% for doctor in doctors %}
-            <option value={{ doctor.id }}  {{ 'selected' if chiefid == doctor.id }}>
-                {{ doctor.surname }}
-                {{ doctor.name }}
-                {{ doctor.fathername }}
-            </option>
-        {% endfor %}
-    </select>
-    <label>Ответственный врач</label>
-
-    <textarea name=locations style="height:20%;" class="w3-input w3-border">
-        {{- locations -}}
-    </textarea>
-    <label>Структура (каждая палата отдельной строкой в формате: "ПАЛАТА КОЙКА1 КОЙКА2 КОЙКА3", койки можно не указывать)</label>
-
-    <p><input type=submit value=Отправить class="w3-button w3-green">
-{% if ward is defined %}
-    <a href="{{ url_for('ward', wid=ward.id, kill=1) }}" id="kill"></a>
-    <input type=button value=Удалить class="w3-button w3-green" onclick='document.getElementById("kill").click()'>
-{% endif %}
+    </select></p>
+    <p id="ward-template-source">
+        {% if not templates and not legacy_template %}Нет подходящих шаблонов. Создайте шаблон в разделе{% else %}Источник:{% endif %}
+        «Шаблоны (старые)», тип «Клиника» или «Отделение».
     </p>
 
+    <p><label for="ward-chief">Ответственный врач</label>
+    <select id="ward-chief" name="chief" class="w3-select" required>
+        {% for doctor in doctors %}
+            <option value="{{ doctor.id }}" {% if chief_id == doctor.id %}selected{% endif %}>
+                {{ doctor.surname }} {{ doctor.name }}
+            </option>
+        {% endfor %}
+    </select></p>
+
+    <p><label for="ward-locations">Структура отделения</label>
+    <textarea id="ward-locations" name="locations" rows="4" class="w3-input w3-border" aria-describedby="ward-locations-help">{{ ward.locations if ward else '' }}</textarea>
+    <small id="ward-locations-help">Введите каждую палату с новой строки, например 101 1 2. Номера коек можно опустить.</small></p>
+
+    <p>
+        <button type="submit" class="w3-button w3-green" {% if not templates and not legacy_template %}disabled{% endif %}>Сохранить</button>
+        {% if ward and ward.active %}
+            <a href="{{ url_for('ward', wid=ward.id, kill=1) }}" class="w3-button w3-green">Удалить</a>
+        {% endif %}
+    </p>
 </form>
-
-
 {% endblock %}
 

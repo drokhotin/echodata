@@ -1,86 +1,59 @@
 {% extends "basic-2.html" %}
 {% set active_page = "wards" %}
 
-{% block title %}{{ app_title }}{% endblock %}
-
+{% block title %}{{ app_title }}: отделения{% endblock %}
 
 {% block top %}
 <div class="w3-container">
-
-
-<div class="w3-dropdown-click">
-  {% if ward!=None %}
-      <button onclick="selectWard('')" id="wardname" class="w3-button w3-green">{{ ward.title }} </button>
-  {% else %}
-      <button onclick="selectWard('')" id="wardname" class="w3-button w3-green"> Нет отделений </button>
-  {% endif %}
-  <div id="Demo" class="w3-dropdown-content w3-bar-block w3-border">
-  {% for w in wards %}
-    <a href="{{ url_for('wardpatients', wid=w.id) }}" class="w3-bar-item w3-button" target='left'
-        onclick="selectWard('{{ w.title }} ({{ w.id | numofpatients }})')">
-        {{ w.title }} ({{ w.id | numofpatients }})
-    </a>
-  {% endfor %}
-
-
-
-  </div>
-
-      <button type="button" onclick="printrx()" class="w3-button w3-green">Распечатать назначения </button>
-
-
-
+    {% if ward %}
+    <form action="{{ url_for('wards') }}" method="get" style="display:flex;gap:0.5em;align-items:center;flex-wrap:wrap">
+        <label for="ward-choice">Отделение</label>
+        <select id="ward-choice" name="ward" required class="w3-select w3-border"
+                style="width:auto;max-width:100%" onchange="this.form.requestSubmit()">
+            {% for item in wards %}
+            <option value="{{ item.id }}" {% if ward and item.id == ward.id %}selected{% endif %}>
+                {{ item.title }} ({{ item.id | numofpatients }})
+            </option>
+            {% endfor %}
+        </select>
+        <a href="{{ url_for('wardprintrx', wid=ward.id) }}" target="_blank" rel="noopener"
+           class="w3-button w3-green">Распечатать назначения</a>
+    </form>
+    {% elif not wards %}
+    <p>Нет активных отделений.</p>
+    {% endif %}
 </div>
 
 <script>
-function selectWard(s='') {
-  var x = document.getElementById("Demo");
-  var y = document.getElementById("wardname");
-  if (x.className.indexOf("w3-show") == -1) {
-    x.className += " w3-show";
-  } else {
-    x.className = x.className.replace(" w3-show", "");
-  }
-  if (s!='') {
-      y.innerHTML=s;
-  }
-}
-
-
-function printrx() {
-    var doc=document.getElementById('leftframe');
-    var innerDoc = doc.contentDocument || doc.contentWindow.document;
-    innerDoc.getElementById('print').click();
-}
-
-
-document.onkeydown = function(e) {
-    if (e.ctrlKey && e.which == 80) {
-        e.preventDefault();
-        var doc=document.getElementById('rightframe');
-        var innerDoc = doc.contentDocument || doc.contentWindow.document;
-        innerDoc.getElementById('print').click();
-        }
-}
-
+document.addEventListener('keydown', function (event) {
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'p') return;
+    const printButton = document.getElementById('rightframe')?.contentDocument?.getElementById('print');
+    if (printButton) {
+        event.preventDefault();
+        printButton.click();
+    }
+});
 </script>
-
-
-</div>
-
 {% endblock %}
 
 {% block index %}
-  <iframe src="{{ url_for('wardpatients', wid=ward.id) if ward!=None }}" id="leftframe" name="left" width=100% height=100%></iframe>
+    {% if ward %}
+    <iframe src="{{ url_for('wardpatients', wid=ward.id) }}" title="Пациенты отделения"
+            id="leftframe" name="left" width="100%" height="100%"></iframe>
+    {% endif %}
 {% endblock %}
 
 {% block content %}
-  <iframe src="{{ url_for('status', sid=status.id) if status!=None }}" id="rightframe" name="right" width=100% height=100%></iframe>
+    {% if ward %}
+    <iframe src="{{ url_for('status', sid=status.id) if status else 'about:blank' }}" title="Статус пациента"
+            id="rightframe" name="right" width="100%" height="100%"></iframe>
+    {% elif wards %}
+    <h2>Выберите отделение</h2>
+    <ul class="w3-ul w3-hoverable">
+        {% for item in wards %}
+        <li class="w3-padding-0"><a class="w3-button w3-block w3-left-align"
+            href="{{ url_for('wards', ward=item.id) }}">{{ item.title }} ({{ item.id | numofpatients }})</a></li>
+        {% endfor %}
+    </ul>
+    {% endif %}
 {% endblock %}
-
-
-
-{% block footer %}
-{% endblock %}
-
-

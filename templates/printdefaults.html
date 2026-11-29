@@ -1,0 +1,22 @@
+{% extends "basic-0.html" %}
+{% block title %}{{ app_title }}: настройки печати клиники{% endblock %}
+{% block style %}<link rel="stylesheet" href="/static/css/legacy-editor.css">{% endblock %}
+{% block script %}
+<script src="/static/scripts/nicEdit.js"></script>
+<script src="/static/scripts/legacy-editor.js"></script>
+{% endblock %}
+{% block content %}
+<main class="w3-container" style="max-width:60em">
+<h2>Настройки печати клиники по умолчанию</h2>
+<p>Эти шапка и подвал используются для печати отчётов и завершённых статусов. Каждый пользователь может включить личные настройки в разделе «Настройки пользователя → Настройки печати».</p>
+{% if saved %}<p class="w3-panel w3-pale-green" role="status">Настройки печати клиники сохранены.</p>{% endif %}
+<form method="post">
+<p><label for="hospital">Название учреждения</label><input class="w3-input w3-border" id="hospital" name="hospital" value="{{ config.hospital }}"></p>
+<p><label for="ward">Отделение</label><input class="w3-input w3-border" id="ward" name="ward" value="{{ config.ward }}"></p>
+<p><label for="head">Шапка</label><textarea class="w3-input w3-border" id="head" name="head" rows="6">{{ config.head }}</textarea></p>
+<p><label for="footer">Подвал</label><textarea class="w3-input w3-border" id="footer" name="footer" rows="6">{{ config.footer }}</textarea></p>
+<button class="w3-button w3-teal" type="submit">Сохранить настройки клиники</button>
+</form>
+<script>bkLib.onDomLoaded(function () { initLegacyEditors(); });</script>
+</main>
+{% endblock %}

@@ -5,13 +5,16 @@
 
 {% block body_attrs %} onload="selectrow('{{ status.id }}');" {% endblock %}
 
+{% block script %}
+{% if completed_record_id %}<script src="{{ url_for('static', filename='scripts/record-list.js') }}"></script>{% endif %}
+{% endblock %}
 
 {% block head %}
 
 {% endblock %}
 {% block content %}
 <div id='right'>
-<form method="post" class="w3-container w3-card-4 w3-light-grey w3-text-blue w3-margin" onsubit="return confirm('Сохранить изменения?')">
+<form method="post" class="w3-container w3-card-4 w3-light-grey w3-text-blue w3-margin" id="status-form">
     <a href="{{ url_for('records', id=status.patient.id) }}" target="_top">
         {{ status.patient.surname }} {{ status.patient.name }} {{ status.patient.fathername }}</a>
     |
@@ -61,16 +64,19 @@
 
 
 
-    {{ form|replace('<input', '<input oninput="notSaved();" onchange="notSaved();" ')|replace('<textarea', '<textarea onchange="notSaved();" ')|safe }}
+    {{ form|safe }}
 
 
-    <button type=submit class="w3-button w3-green" id="save">Сохранить</button>
+    {% if saved %}<p class="w3-panel w3-pale-green" role="status">Изменения сохранены как черновик.</p>{% endif %}
 
-    <a href='{{ url_for('printstatus', sid = status.id) }}' id='printrecord' target='_blank'></a>
-
-
-
-    <button type=button class="w3-button w3-green" id="print" onclick="document.getElementById('printrecord').click()">Распечатать</button>
+    <div style="display:flex;gap:0.5em;flex-wrap:wrap;align-items:center;margin:1em 0">
+        <button type="submit" name="action" value="save" class="w3-button w3-green" id="save">Сохранить</button>
+        <button type="submit" name="action" value="complete" class="w3-button w3-teal" id="complete">Завершить</button>
+        <button type="button" class="w3-button w3-green" id="print"
+                {% if not completed %}disabled{% endif %}
+                data-print-url="{{ url_for('printstatus', sid=status.id) }}"
+                onclick="window.open(this.dataset.printUrl, '_blank', 'noopener')">Распечатать</button>
+    </div>
 
     <button type=button class="w3-button w3-green" id="signout" onclick="discharge();">Выписать</button>
 
@@ -91,13 +97,24 @@ async function discharge() {
     else alert('Выписка не сохранена. Обновите страницу и повторите.');
 }
 
-function notSaved() {
-    document.getElementById('print').disabled=true;
-    };
+const statusForm = document.getElementById('status-form');
+const printButton = document.getElementById('print');
+for (const event of ['input', 'change']) {
+    statusForm.addEventListener(event, () => { printButton.disabled = true; });
+}
 
 
 function selectrow(rid) {
     var leftframe = parent.document.getElementById('leftframe');
+    if (!leftframe) return;
+    var currentPath = leftframe.contentWindow.location.pathname;
+    {% if completed_record_id %}
+    if (currentPath === {{ url_for('patient', id=status.patient.id)|tojson }}) {
+        updateRecordList({{ completed_record_id|tojson }}, true);
+        return;
+    }
+    {% endif %}
+    if (currentPath !== {{ url_for('wardpatients', wid=status.ward.id)|tojson }}) return;
     var innerDoc = leftframe.contentDocument || leftframe.contentWindow.document;
     rows=innerDoc.getElementsByClassName('recordrow');
     for (i = 0; i < rows.length; i++) {

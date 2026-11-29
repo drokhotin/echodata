@@ -10,6 +10,32 @@ from security import is_admin
 
 
 MARKER = 'bundled_clinic_defaults_v1'
+WARD_MARKER = 'bundled_soap_ward_v1'
+DEFAULT_HOSPITAL = 'Больница общего профиля штата Тарусючец'
+SOAP_TEMPLATE = """{S — Субъективно: жалобы и анамнез
+$4
+{O — Объективно: осмотр и результаты обследований
+$4
+{A — Оценка состояния
+$4
+{P — План: обследования, лечение и наблюдение
+!назначения|||||
+$4"""
+
+
+def install_sample_ward(e, author):
+    with e.db.atomic():
+        if e.Configs.select().where(e.Configs.label == WARD_MARKER).exists():
+            return
+        title = 'Терапевтическое отделение'
+        if not e.Ward.select().where(e.Ward.title == title).exists():
+            now = datetime.now()
+            template = e.Template.create(title='Статус SOAP', sort='клиника', contents=SOAP_TEMPLATE,
+                comments='', created=now, modified=now, author=author)
+            ward = e.Ward.create(title=title, description='Общее терапевтическое отделение',
+                template=template, locations='101 1 2\n102 1 2\n103 1 2 3')
+            e.Wardprivilege.create(ward=ward, doctor=author, status='chief')
+        e.Configs.create(author=author, label=WARD_MARKER, date=datetime.now(), data='{}')
 
 
 def install_defaults(e):
@@ -21,12 +47,13 @@ def install_defaults(e):
             (e.Template.contents == '$9') &
             (e.Template.comments == 'Свободный текст консультации.') &
             (e.Template.version == 1)).execute()
-    if e.Configs.select().where(e.Configs.label == MARKER).exists():
-        return
     author = next((d for d in e.Doctor.select().order_by(e.Doctor.id)
                    if d.active and is_admin(e.app, d)), None)
     if author is None:
         return  # No owner yet; retry on the next init-db after creating an admin.
+    install_sample_ward(e, author)
+    if e.Configs.select().where(e.Configs.label == MARKER).exists():
+        return
     assets = Path(__file__).resolve().parent / 'defaults'
     uploads = Path(e.app.config['UPLOAD_FOLDER'])
     uploads.mkdir(parents=True, exist_ok=True)

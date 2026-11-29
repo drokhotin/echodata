@@ -34,6 +34,7 @@ import csv
 import re
 import html2text, markdown
 from html import escape as html_escape
+from typing import NamedTuple
 
 from uuid import uuid4
 from hashlib import sha256
@@ -44,6 +45,7 @@ from version import APP_VERSION, APP_TITLE
 from security import hash_password, check_password, safe_next, install_security, is_admin
 from dicom_mapping import MappingError, load_mapping
 from dicom_settings import KEYS as DICOM_SETTING_KEYS, validate_connection
+from seed_defaults import DEFAULT_HOSPITAL
 from clinical_safety import clean_report_html, render_clinical_template, validate_xlsx_upload, safe_html, js_html
 
 from flask_mail import Mail, Message
@@ -673,42 +675,81 @@ def openai(id):
 
 
 
+def default_ward_setting(doctor):
+    return (Configs.select().where((Configs.author == doctor) & (Configs.label == 'default_ward'))
+            .order_by(Configs.id.desc()).first())
+
+
 @app.route('/wards', methods=['GET', 'POST'])   # основная страница отделений (на входе отделение и пациент, не обязательно)
 @login_required
 def wards():
-    pid = request.args.get('patient', '')
-    wid = request.args.get('ward', '')
-    wards=Ward.select().where(Ward.active).order_by(Ward.title)
-    try:
-        w=Ward.get((Ward.id==wid) & (Ward.active))
-    except:
-        wid=''
-        w=None
-        if len(wards)!=0:
-            w = wards[0]
-            wid=w.id
-
-    try:
-        status=(Status.select()
-                      .where((Status.patient==pid) & (Status.ward==wid) & (Status.status=='admitted'))
-                      .order_by(Status.location).get())
-    except:
-        status=None
-        if w!=None:
-            if len(w.patients)!=0:
-                try:
-                    status = (Status.select()
-                                    .where((Status.ward==w) & (Status.status=='admitted'))
-                                    .order_by(Status.location).get())
-                except:
-                    pass
-    return render_template('wards-main.html', wards=wards, ward=w, status=status)
+    pid = request.args.get('patient', type=int)
+    wid = request.args.get('ward', type=int)
+    active_wards = list(Ward.select().where(Ward.active).order_by(Ward.title, Ward.id))
+    selected_ward = next((item for item in active_wards if item.id == wid), None)
+    if 'ward' not in request.args:
+        preference = default_ward_setting(g.doctor)
+        if preference is not None:
+            selected_ward = next((item for item in active_wards if str(item.id) == preference.data), None)
+    selected_status = None
+    if selected_ward is not None:
+        admissions = (Status.select()
+                      .where((Status.ward == selected_ward) & (Status.status == 'admitted'))
+                      .order_by(Status.location, Status.id))
+        if pid is not None:
+            selected_status = admissions.where(Status.patient == pid).first()
+        if selected_status is None:
+            selected_status = admissions.first()
+    return render_template('wards-main.html', wards=active_wards, ward=selected_ward,
+                           status=selected_status)
 
 
 @app.route('/config')   # настройки
 @login_required
 def config():
     return render_template('config-bi.html', wards=wards, admin=is_admin(app, g.doctor))
+
+
+PRINT_FIELDS = ('hospital', 'ward', 'head', 'footer')
+
+
+def clinic_print_config():
+    config = Config.select().where(Config.default == True).order_by(Config.id).first()
+    if config is None:
+        config = Config(default=True)
+    config.hospital = config.hospital or DEFAULT_HOSPITAL
+    return config
+
+
+def private_print_config(doctor, clinic):
+    settings = Configs.get_or_none((Configs.author == doctor) & (Configs.label == 'private_print'))
+    if settings:
+        values = json.loads(settings.data)
+        return values, values['enabled']
+    previous = (Config.select().where((Config.author == doctor) & (Config.default == False))
+                .order_by(Config.id.desc()).first())
+    source = previous if previous and any(getattr(previous, field) for field in PRINT_FIELDS) else clinic
+    return {field: getattr(source, field) for field in PRINT_FIELDS}, False
+
+
+def print_config_for_user(doctor):
+    clinic = clinic_print_config()
+    personal, enabled = private_print_config(doctor, clinic)
+    return personal if enabled else clinic
+
+
+@app.route('/printdefaults', methods=['GET', 'POST'])
+@admin_required
+def printdefaults():
+    config = clinic_print_config()
+    if request.method == 'POST':
+        for field in PRINT_FIELDS:
+            setattr(config, field, request.form.get(field, '').strip())
+        if config.id is None:
+            config.author = g.doctor
+        config.save()
+        return redirect(url_for('printdefaults', saved=1))
+    return render_template('printdefaults.html', config=config, saved=request.args.get('saved') == '1')
 
 
 def get_dicom_settings():
@@ -768,45 +809,58 @@ def wardslist():
 
 
 
-@app.route('/ward/<wid>', methods=['GET', 'POST'])   # настройки клиники
+@app.route('/ward/<int:wid>', methods=['GET', 'POST'])   # настройки клиники
 @login_required
 def ward(wid):
-    kill=request.args.get('kill', 0)
-    if kill=='1' and wid!=0:
-        ward=Ward.get((Ward.id==wid))
-        ward.active=False
-        ward.save()
+    selected_ward = Ward.get_or_none(Ward.id == wid) if wid else None
+    if wid and selected_ward is None:
+        abort(404)
+    if request.args.get('kill') == '1' and selected_ward is not None:
+        selected_ward.active = False
+        selected_ward.save(only=[Ward.active])
         return redirect(url_for('wardsconfig'))
-        ww=Ward.select().where(Ward.active)
-        if (len(ww)>0): wid=ww[0].id
-        else: wid=0
-    if request.method=='POST':
-        w={}
-        w['title']=request.form['title']
-        w['description'] = request.form['description']
-        template_id = request.form['template']
-        w['template'] = Template.get(Template.id==template_id)
-        chief_id = request.form['chief']
-#        w['chief'] = Doctor.get(Doctor.id==chief_id)
-        w['locations'] = request.form['locations']
-        if int(wid)==0:
-            newward=Ward.create(**w)
-            wp=Wardprivilege.create(ward = newward, doctor = Doctor.get(id=chief_id))
-            wp.status='chief'
-            wp.save()
-        else:
-            query=Ward.update(**w).where(Ward.id==wid)
-            query.execute()
-            newward=Ward.get((Ward.id==wid))
-            Wardprivilege.get_or_create(ward = newward, doctor = Doctor.get(id=chief_id), defaults={'status':'chief'})
-        return redirect(url_for('ward', wid=newward.id))
-    templates=Template.select().where(Template.sort=='клиника')
-    doctors = Doctor.select()
-    if int(wid)!=0:
-        ward=Ward.get((Ward.id==wid))
-        chief = Wardprivilege.get((Wardprivilege.ward==ward) & (Wardprivilege.status=='chief'))
-        return render_template("wardconfig.html", templates=templates, doctors=doctors, mode=init, ward=ward, chief=chief.doctor.id)
-    return render_template("wardconfig.html", templates=templates, doctors=doctors, mode=init)
+
+    # Casefold in Python so Cyrillic matching works on SQLite and MariaDB alike.
+    eligible_templates = {
+        item.id: item for item in Template.select().where(Template.active).order_by(Template.title, Template.id)
+        if item.sort.strip().casefold() in {'клиника', 'отделение'}
+    }
+    current_template_id = selected_ward.template_id if selected_ward is not None else None
+    legacy_template = (selected_ward.template
+                       if current_template_id is not None and current_template_id not in eligible_templates else None)
+    if request.method == 'POST':
+        template_id = request.form.get('template', type=int)
+        template = eligible_templates.get(template_id)
+        if template is None and legacy_template is not None and template_id == current_template_id:
+            template = legacy_template
+        if template is None:
+            abort(400, 'Выберите шаблон типа «Клиника» или «Отделение».')
+        chief = Doctor.get_or_none(Doctor.id == request.form.get('chief', type=int))
+        if chief is None:
+            abort(400, 'Выберите ответственного врача.')
+        target = selected_ward if selected_ward is not None else Ward()
+        target.title = request.form['title']
+        target.description = request.form['description']
+        target.template = template
+        target.locations = request.form['locations']
+        with db.atomic():
+            target.save(only=[Ward.title, Ward.description, Ward.template, Ward.locations, Ward.active])
+            privileges = Wardprivilege.select().where(Wardprivilege.ward == target)
+            if not privileges.where((Wardprivilege.doctor == chief) & (Wardprivilege.status == 'chief')).exists():
+                Wardprivilege.update(status='doctor').where(
+                    (Wardprivilege.ward == target) & (Wardprivilege.status == 'chief')).execute()
+                privilege, _ = Wardprivilege.get_or_create(ward=target, doctor=chief, defaults={'status': 'chief'})
+                if privilege.status != 'chief':
+                    privilege.status = 'chief'
+                    privilege.save(only=[Wardprivilege.status])
+        return redirect(url_for('ward', wid=target.id))
+
+    chief = (Wardprivilege.select().where((Wardprivilege.ward == selected_ward)
+             & (Wardprivilege.status == 'chief')).order_by(Wardprivilege.id).first()
+             if selected_ward is not None else None)
+    return render_template('wardconfig.html', templates=eligible_templates.values(), doctors=Doctor.select(),
+                           ward=selected_ward, chief_id=chief.doctor_id if chief is not None else None,
+                           legacy_template=legacy_template, current_template_id=current_template_id)
 
 
 @app.route('/admit/<pid>', methods=['GET', 'POST'])   # госпитализировать пациента
@@ -857,24 +911,52 @@ def discharge(sid):
     return 'discharged'
 
 
+def status_is_complete(data):
+    if '_status_complete' in data:
+        return data['_status_complete'] is True
+    # Before drafts were introduced, saving a populated status created a report.
+    return bool(data.get('fields'))
+
+
 @app.route('/status/<sid>', methods=['GET', 'POST'])   # статус пациента в клинике
 @login_required
 def status(sid):
-    status = Status.get(Status.id==sid)
+    status = Status.get_or_none(Status.id == sid)
+    if status is None:
+        abort(404)
+    current_data = json.loads(status.data or '{}')
+    completed = status_is_complete(current_data)
     if request.method=='POST':
-        status.data=json.dumps(request.form)
-        room = request.form.get('room')
-        bed = request.form.get(room+'bed')
-        status.location=room+'-'+('' if bed==None else bed)
-        status.datemodified = dt.now()
+        payload = {key: value for key, value in request.form.items()
+                   if key not in ('csrf_token', 'action') and not key.startswith('_status_')}
+        action = request.form.get('action', 'save')
+        if action not in ('save', 'complete'):
+            abort(400, 'Неизвестное действие')
+        complete = action == 'complete'
+        now = dt.now()
+        if complete:
+            if not {'fields', 'datafields'} <= payload.keys():
+                abort(400, 'Не удалось прочитать форму статуса.')
+            report = templatedata_to_record(json.dumps(payload, ensure_ascii=False))
+            if not isinstance(report, dict):
+                abort(400, 'Не удалось прочитать форму статуса.')
+            observations = report.pop('datarecords')
+            report['recorddate'] = now
+            record = Record.create(patient=status.patient, title=f'Статус ({status.ward.title})',
+                                   sort='статус', author=g.doctor, created=now, modified=now, **report)
+            for observation in observations:
+                Datarecord.create(patient=status.patient, record=record, author=g.doctor,
+                                  created=now, modified=now, **observation)
+            payload['_status_record_id'] = record.id
+        payload['_status_complete'] = complete
+        room = request.form.get('room', '')
+        bed = request.form.get(room + 'bed', '')
+        status.location = f'{room}-{bed}' if room else ''
+        status.datemodified = now
         status.whomodified = g.doctor
+        status.data = json.dumps(payload, ensure_ascii=False)
         status.save()
-        record = templatedata_to_record(status.data)
-        rec = Record.create(patient=status.patient, title='Статус ({})'.format(status.ward.title),
-                            sort='статус', **record, created=dt.now(), modified=dt.now(), author=g.doctor)
-        for datarec in record['datarecords']:
-            Datarecord.create(author=g.doctor, patient=status.patient, record=rec,
-                              **datarec, created=dt.now(), modified=dt.now())
+        return redirect(url_for('status', sid=status.id, saved=action))
 
     form=template_to_form(status.template, status.patient, status.data)
 
@@ -884,17 +966,24 @@ def status(sid):
         location = {'room': status.location.split('-')[0], 'bed':status.location.split('-')[1]}
     else:
         location = {'room': status.location.split('-')[0], 'bed':''}
-    return render_template("status.html", status=status, form=form, rooms=rooms, location=location)
+    saved = request.args.get('saved')
+    return render_template("status.html", status=status, form=form, rooms=rooms, location=location,
+                           completed=completed, saved=saved == 'save',
+                           completed_record_id=current_data.get('_status_record_id') if saved == 'complete' else None)
 
 @app.route('/printstatus/<sid>', methods=['GET', 'POST'])   # последняя запись в статусе
 @login_required
 def printstatus(sid):
-    status = Status.get(Status.id==sid)
-    try:
-        record = templatedata_to_record(status.data)
-        return render_template('status-print.html', record=record, status=status)
-    except:
-        return '''<html><body onload="if (alert('Пустой статус') || true) {window.close();}"> Статус не заполнен </body></html>'''
+    status = Status.get_or_none(Status.id == sid)
+    if status is None:
+        abort(404)
+    data = json.loads(status.data or '{}')
+    if not status_is_complete(data):
+        abort(409, 'Сначала завершите статус, чтобы его распечатать.')
+    record = templatedata_to_record(status.data)
+    record['recorddate'] = status.datemodified
+    return render_template('status-print.html', record=record, status=status,
+                           config=print_config_for_user(g.doctor))
 
 @app.route('/wardprintrx/<wid>',  methods=['GET', 'POST'])
 @login_required
@@ -904,6 +993,8 @@ def wardprintrx(wid):
     status = Status.select().where((Status.ward==ward) & (Status.status=='admitted') & (Status.location ** location))
     rxs = []
     for st in status:
+        if not status_is_complete(json.loads(st.data or '{}')):
+            continue
         rx={}
         rx['name'] = st.patient.surname + ' ' + st.patient.name + ' ' + st.patient.fathername
         rx['age'] = st.patient.dob
@@ -914,7 +1005,7 @@ def wardprintrx(wid):
         r, f = data_from_status(st.id, '!назначения')
         rx['rx']=markdn(r.replace('\r', '').replace('\n', '  \n'))
         rxs.append(rx)
-    return render_template('wardprintrx.html', rxs=rxs)
+    return render_template('wardprintrx.html', rxs=rxs, config=print_config_for_user(g.doctor))
 
 
 @app.route('/editbeforeprint',  methods=['GET', 'POST'])
@@ -1200,11 +1291,7 @@ def recordprint(rid):
     except:
         return 'No such record.'
 
-    try:
-        config = Config.get(default=1)
-    except:
-        config = Config.get(author=g.doctor)
-
+    config = print_config_for_user(g.doctor)
     return render_template('record-print.html', record=record, config=config)
 
 @app.route('/recordduplicate/<rid>', methods=['GET', 'POST']) # сделать дубль исследования и открыть его в режиме редактирования
@@ -1739,10 +1826,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
                  'sort': templateform.sort,
                  'id': 0}
     if is_old:
-        try:
-            config = Config.get(author=g.doctor)
-        except:
-            config = Config.get(default=1)
+        config = print_config_for_user(g.doctor)
         return render_template("record_form_print.html", record=rec, config=config)
     echo['_SIGNATURE'] = g.doctor.signature
 #    return html_escape(templateform.template_html)
@@ -1876,12 +1960,12 @@ def template_to_form(template, patient=patient, datajson='{}'):
             form.append(f_radio.format(name='item'+str(i), value=line, visible=line[1:],
                         checked=('checked' if yn(data, 'item'+str(i))==line else '')))
         elif line[0]=='#':
-            form.append(f_text.format(name='item'+str(i), value=yn(data, 'item'+str(i)), size=len(line.split('#'))))
+            form.append(f_text.format(name='item'+str(i), value=html_escape(yn(data, 'item'+str(i))), size=len(line.split('#'))))
         elif line[0]=='$':
             try:
-                form.append(f_textarea.format(name = 'item'+str(i), rows=int(line[1]), value=yn(data, 'item'+str(i))))
+                form.append(f_textarea.format(name = 'item'+str(i), rows=int(line[1]), value=html_escape(yn(data, 'item'+str(i)))))
             except:
-                form.append(f_textarea.format(name = 'item'+str(i), rows=1, value=yn(data, 'item'+str(i))))
+                form.append(f_textarea.format(name = 'item'+str(i), rows=1, value=html_escape(yn(data, 'item'+str(i)))))
         elif line[0]=='\\':
             if last!='\\':
                 form.append(f_firstoption.format(name='item'+str(i), value=line, visible=line[1:],
@@ -1891,8 +1975,8 @@ def template_to_form(template, patient=patient, datajson='{}'):
                             selected=('selected' if yn(data, 'item'+str(i))==line else '')))
                 i=i-1
         elif line[0]=='{':
-            form.append(f_hidden.format(value = line, name = 'item'+str(i), \
-                visible='<h3><a name ="tit{num}">{title}</a></h3>'.format(num=titles, title=line[1:])))
+            form.append(f_hidden.format(value=html_escape(line), name='item'+str(i),
+                visible=f'<h3><a name="tit{titles}">{html_escape(line[1:])}</a></h3>'))
             titles+=1
         elif line[0] in ' \r':
             form.append('<br>')
@@ -1918,6 +2002,18 @@ def template_to_form(template, patient=patient, datajson='{}'):
 
     return '\n'.join(form)
 
+
+class LegacyTemplateHeading(NamedTuple):
+    title: str
+
+
+def format_legacy_record_text(fragments):
+    text = ''.join(fragment if fragment == '\n' else fragment + ' ' for fragment in fragments)
+    text = text.strip().replace('\r', '').replace(' \n', '\n').replace('\n ', '\n')
+    text = text.replace(',\n', '.\n').replace('\n.', '\n').replace(',.', '.').replace('..', '.')
+    return text.replace(' ,', ',').replace(':,', ':').replace(':.', ':').replace('"', '""')
+
+
 def templatedata_to_record(datastring):  # text, date, datarecords
     try:
         data = json.loads(datastring)
@@ -1938,7 +2034,6 @@ def templatedata_to_record(datastring):  # text, date, datarecords
 
     depth = [0]
     strings=[[]]
-    results=''
     last=' '
 
     for s in raw_results:
@@ -1952,7 +2047,7 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         elif s[0]=='>' or s[0]=='=' or s[0]=='@':
             strings[-1].append(('\n' if s[0]=='>' else '')+s[1:])
         elif s[0]=='{':
-            strings[-1].append('\n\n{}\n'.format(s[1:]))
+            strings[-1].append(LegacyTemplateHeading(s[1:]))
         elif s[0]=='+' or s[0]=='-':
             if last=='+' or last=='\\': strings[-1][-1]=strings[-1][-1]+' '
             strings[-1].append(s[1:]+' ')
@@ -1968,14 +2063,16 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         if s!='': last=s[0]
         else: last=' '
         last=''
-    for ss in strings:
-        for s in ss:
-            if s!='\n': results=results+s+' '
-            else: results=results+'\n'
-
-    formatted_results = results.strip().replace('\r', '').replace(' \n', '\n').replace('\n ', '\n').replace(',\n', '.\n').replace('\n.', '\n')
-    formatted_results = formatted_results.replace(',.', '.').replace('..', '.').replace(' ,', ',').replace(':,', ':')
-    formatted_results = formatted_results.replace(':.', ':').replace('"', '""')
+    plain_fragments = []
+    report_fragments = []
+    for section in strings:
+        for fragment in section:
+            if isinstance(fragment, LegacyTemplateHeading):
+                plain_fragments.append(f'\n\n{fragment.title}\n')
+                report_fragments.append(f'\n\n<h3>{html_escape(fragment.title)}</h3>\n\n')
+            else:
+                plain_fragments.append(fragment)
+                report_fragments.append(fragment)
 
     year = int(yn(data, 'year', dt.now().year))
     month = int(yn(data, 'month', dt.now().month))
@@ -1988,10 +2085,10 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         date = dt(year=year, month=month, day=day, hour=hour, minute=minute)
 
     record = {}
-    record['contents'] = formatted_results
+    record['contents'] = format_legacy_record_text(plain_fragments)
     record['recorddate'] = date
     record['data']=str(data_results)
-    record['html']=markdn(formatted_results.replace('\n', '  \n'))
+    record['html'] = markdn(format_legacy_record_text(report_fragments).replace('\n', '  \n'))
 
 
     datarecords=[]
@@ -2139,6 +2236,22 @@ def signup():
 @login_required
 def useredit():
     doc=g.doctor
+    active_wards = list(Ward.select().where(Ward.active).order_by(Ward.title, Ward.id))
+    active_ward_ids = {str(item.id) for item in active_wards}
+    preference = default_ward_setting(doc)
+    default_ward_id = preference.data if preference is not None else ''
+    if request.method == 'POST' and 'default_ward' in request.form:
+        ward_id = request.form['default_ward']
+        if ward_id and ward_id not in active_ward_ids:
+            abort(400, 'Выберите действующее отделение.')
+        if ward_id != default_ward_id:
+            if preference is None:
+                preference = Configs(author=doc, label='default_ward', version=0)
+            preference.data = ward_id
+            preference.date = dt.now()
+            preference.version += 1
+            preference.save()
+        return redirect(url_for('useredit', ward_saved=1, _anchor='default-ward'))
     if request.method == 'POST':
         data=request.form.to_dict()
         if check_password(doc.passwordhash, data['oldpassword']):
@@ -2157,24 +2270,29 @@ def useredit():
                 doc.passwordhash = hash_password(data['password'])
             doc.save()
             session['username'] = doc.email
-    return render_template('useredit.html', doc=doc)
+    return render_template('useredit.html', doc=doc, active_wards=active_wards,
+                           default_ward_id=default_ward_id if default_ward_id in active_ward_ids else '',
+                           ward_saved=request.args.get('ward_saved') == '1')
 
 @app.route('/userprint', methods=['GET', 'POST'])
 @login_required
 def userprint():
-    templates=Template.select().where(Template.active)
+    clinic = clinic_print_config()
+    config, use_private = private_print_config(g.doctor, clinic)
     if request.method == 'POST':
-        configdata = request.form.to_dict()
-        config, new = Config.get_or_create(author=g.doctor, defaults = configdata)
-        query=Config.update(**configdata).where(Config.author==g.doctor)
-        query.execute()
-    config_default, new = Config.get_or_create(default=True, defaults={'author':g.doctor, 'default':True})
-    c_def = model_to_dict(config_default, recurse=False)
-    c_def.pop('author')
-    c_def.pop('id')
-    config, new = Config.get_or_create(author=g.doctor.id, defaults=c_def)
-    if new: config['default']=False                                                    # если это новый конфиг, то он не дефолтный образец
-    return render_template('userprint.html', config=config, templates=templates)
+        config = {field: request.form.get(field, '').strip() for field in PRINT_FIELDS}
+        config['enabled'] = request.form.get('use_private') == 'on'
+        settings = Configs.get_or_none((Configs.author == g.doctor) & (Configs.label == 'private_print'))
+        if settings is None:
+            settings = Configs(author=g.doctor, label='private_print', version=0)
+        settings.data = json.dumps(config, ensure_ascii=False)
+        settings.date = dt.now()
+        settings.version += 1
+        settings.save()
+        return redirect(url_for('userprint', saved=1))
+    return render_template('userprint.html', config=config,
+                           use_private=use_private, clinic_config=clinic,
+                           saved=request.args.get('saved') == '1')
 
 
 
@@ -2653,7 +2771,7 @@ def invalid_input(error):
     return render_template('message.html', text='Invalid input: ' + str(error)), 400
 
 # A failed save must not leave an incomplete report or a detached history entry.
-for _name in ['record', 'filltemplateform', 'version', 'filltemplate', 'edittemplate', 'record_duplicate']:
+for _name in ['record', 'filltemplateform', 'version', 'filltemplate', 'edittemplate', 'record_duplicate', 'status']:
     app.view_functions[_name] = db.atomic()(app.view_functions[_name])
 
 def validate_email_change(doctor, email):

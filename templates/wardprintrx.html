@@ -29,13 +29,18 @@ tfoot.report-footer {
 
 
 {% block content %}
+{% if config.hospital or config.ward %}<div>{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>{% endif %}
+{{ config.head|report_html }}
 {% for rx in rxs | sort(attribute='location') %}
 <div style="page-break-inside:avoid;">
 <b>{{ rx.name }}, {{ rx.age|datetime('age') }} (палата {{ rx.location }}, {{ rx.days }} дней)</b><br />
-[ {{ rx.date }}, {{rx.doctor }} ]
+[ {{ rx.date|datetime('yyyy-MM-dd HH:mm') }}, {{rx.doctor }} ]
 <div style='margin-left:2em;'>    {{ rx.rx|safe }}</div>
 </div>
+{% else %}
+<p>Нет завершённых статусов.</p>
 {% endfor %}
+{{ config.footer|report_html }}
 
 
 <script>

@@ -236,6 +236,7 @@ tfoot.report-footer {
      <tr  class="print-only">
         <th class="report-header-cell" >
            <div class="header-info">
+            {% if config.hospital or config.ward %}<div class="clinic-print-default">{{ config.hospital }}{% if config.hospital and config.ward %} · {% endif %}{{ config.ward }}</div>{% endif %}
             {{ config.head|report_html }}
            </div>
          

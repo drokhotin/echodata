@@ -24,7 +24,9 @@ def test_defaults_install_and_preserve_user_changes(app):
     mapping.save()
     init_db(e)
     assert e.TemplateForm.select().count() == 1
-    assert e.Template.select().count() == 0
+    assert not e.Template.select().where(e.Template.title == consultation.title).exists()
+    assert e.Ward.select().count() == 1
+    assert e.Ward.get().template.title == 'Статус SOAP'
     assert e.Configs.get(label='dicom_conversion_table').data == mapping.data
     assert e.Configs.select().where(e.Configs.label == MARKER).count() == 1
 
