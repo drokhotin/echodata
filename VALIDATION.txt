@@ -1,4 +1,11 @@
-Validation performed locally
+Validation performed locally for Эходата 4.2
+
+Automated regression suite: 126 passed, no skips.
+Python compilation (echodata.py, manage.py, version.py) and Git diff whitespace validation: passed.
+Local preview checks used synthetic data and covered patient administration, shared field settings,
+next-visit search and the Markdown download response.
+
+Earlier validation for Эходата 4.1
 
 Automated regression suite: 104 passed (13.53 seconds), no skips.
 Python compilation: passed.

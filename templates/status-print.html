@@ -24,8 +24,10 @@
 
              <span style="float:right;">{{ record.recorddate | datetime('full') }}</span><hr>
              <div class="status-content">{{ record.html|report_html }}</div>
+             {% if not has_template_signature %}
              <hr>
              {{ status.whomodified.signature|e|replace('\n','<br>') }}
+             {% endif %}
 
 </div></td></tr></tbody></table>
 <script>

@@ -34,6 +34,7 @@ def init_db(e):
     # Existing accounts, password hashes, clinical records and tables are never replaced.
     from seed_defaults import install_defaults
     install_defaults(e)
+    e.migrate_patient_summaries()
     e.PrefillDraft.delete().where(e.PrefillDraft.created < datetime.now()-e.tdelta(hours=1)).execute()
 
 

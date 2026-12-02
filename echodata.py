@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 import os
 
 from flask import Flask, redirect, render_template, request, url_for,  \
-        session, send_from_directory, render_template_string, Response
+        session, send_from_directory, render_template_string, Response, stream_with_context
 from time import sleep
 from flask import jsonify, g
 import requests
@@ -15,10 +15,11 @@ from peewee import *
 from playhouse.db_url import connect
 from playhouse.shortcuts import model_to_dict, dict_to_model
 
-from datetime import datetime as dt
+from datetime import date, datetime as dt
 from datetime import timedelta as tdelta
 
 import jinja_try_catch ## echodata 4.0
+from jinja2 import TemplateError
 import babel.dates
 from dateutil.relativedelta import relativedelta
 
@@ -153,6 +154,9 @@ class Session(Model):
 
 
 class Patient(Model):
+    ACTIVE = 1
+    ARCHIVED = 0
+
     name = CharField()         # имя
     surname = CharField()      # фамилия
     fathername = CharField()   # отчество
@@ -163,7 +167,12 @@ class Patient(Model):
     email = CharField()        # электронный адрес
     comments = TextField(default='')     # комментарии
     uniqueid = CharField(default='')     # уникальный идентификатор
-    status = IntegerField(default=1) # статус (?)
+    status = IntegerField(default=ACTIVE)
+
+    @classmethod
+    def active(cls):
+        return cls.select().where(cls.status == cls.ACTIVE)
+
     class Meta:
         database = db
 
@@ -184,6 +193,10 @@ class CurrentStatus(Model):
     class Meta:
         database = db
 
+PATIENT_SUMMARY_SORT = '__patient_summary__'
+PATIENT_SUMMARY_TITLE = 'Общие сведения'
+
+
 class Record(Model):
     patient = ForeignKeyField(Patient, backref='records')  # пациент к которому относится запись
     title = CharField()     # название
@@ -197,6 +210,12 @@ class Record(Model):
     author = ForeignKeyField(Doctor, backref='records')  # создатель записи
     active = BooleanField(default=True)   # активна ли запись (удалена?)
     version = IntegerField(default=1)     # версия (номер)
+
+    @classmethod
+    def visible(cls):
+        return (cls.active & (cls.sort != PATIENT_SUMMARY_SORT) &
+                cls.patient.in_(Patient.active().select(Patient.id)))
+
     class Meta:
         database = db
 
@@ -358,6 +377,11 @@ class Status(Model):
     whomodified = ForeignKeyField(Doctor)
     whoincharge = ForeignKeyField(Doctor, backref='inchargefor')
     location = CharField()
+
+    @classmethod
+    def for_active_patients(cls):
+        return cls.select().where(cls.patient.in_(Patient.active().select(Patient.id)))
+
     class Meta:
         database = db
 
@@ -401,6 +425,13 @@ def admin_required(f):
             abort(403)
         return f(*args, **kwargs)
     return decorated_function
+
+
+def active_patient_or_404(pid):
+    patient = Patient.active().where(Patient.id == pid).first()
+    if patient is None:
+        abort(404)
+    return patient
 
 
 
@@ -624,6 +655,7 @@ def index():
 def openai(id):
     if not app.config['ENABLE_AI'] or not secret('OPENAI_API_KEY'):
         abort(404)
+    patient = active_patient_or_404(id)
     client = OpenAI(api_key=secret('OPENAI_API_KEY'), timeout=30.0, max_retries=0)
     if request.method == 'POST':
         if request.form.get('confirm_external_processing') != 'yes':
@@ -633,9 +665,8 @@ def openai(id):
         date_before_str = request.form.get('date_before', (dt.now()-tdelta(days=30)).strftime('%Y-%m-%d'))
         date_before = dt.strptime(date_before_str, '%Y-%m-%d') + tdelta(days=1)
 
-        records = Record.select().where((Record.patient==id) & (Record.recorddate >= date_after) & (Record.recorddate <= date_before)).order_by(Record.recorddate.desc())
+        records = Record.select().where(Record.visible() & (Record.patient==id) & (Record.recorddate >= date_after) & (Record.recorddate <= date_before)).order_by(Record.recorddate.desc())
         num_records = len(records)
-        patient = Patient.get(Patient.id==id)
         all_records = "\nСледующая запись\n".join([f"Дата {rec.recorddate}, {html2text.html2text(rec.html)}" for rec in records])
         all_records = all_records.replace(patient.name[:-1], "ИМЯ_ПАЦИЕНТА").replace(patient.surname[:-1], "ФАМИЛИЯ_ПАЦИЕНТА")
         messages=[
@@ -670,7 +701,6 @@ def openai(id):
         return render_template('openai.html', id=id, prompt=prompt, num_records=num_records, 
                                answer=answer, patient=patient, 
                                date_after=date_after, date_before=date_before_str)
-    patient = Patient.get(Patient.id==id)
     return render_template('openai.html', id=id, patient=patient, 
                            date_after = (dt.now()-tdelta(days=30)).strftime('%Y-%m-%d'),
                            date_before = (dt.now()).strftime('%Y-%m-%d'), num_records=0)
@@ -695,7 +725,7 @@ def wards():
             selected_ward = next((item for item in active_wards if str(item.id) == preference.data), None)
     selected_status = None
     if selected_ward is not None:
-        admissions = (Status.select()
+        admissions = (Status.for_active_patients()
                       .where((Status.ward == selected_ward) & (Status.status == 'admitted'))
                       .order_by(Status.location, Status.id))
         if pid is not None:
@@ -710,6 +740,54 @@ def wards():
 @login_required
 def config():
     return render_template('config-bi.html', wards=wards, admin=is_admin(app, g.doctor))
+
+
+@app.get('/admin/patients')
+@admin_required
+def patient_archive():
+    archived = request.args.get('view') != 'active'
+    surname = request.args.get('surname', '').strip()
+    page = max(1, min(request.args.get('page', 1, type=int), 1_000_000))
+    page_size = 50
+    patients = Patient.select().where(Patient.status == (Patient.ARCHIVED if archived else Patient.ACTIVE))
+    if surname:
+        patients = patients.where(Patient.surname ** (surname + '%'))
+    patients = patients.order_by(Patient.surname, Patient.name, Patient.fathername, Patient.id)
+    patients = list(patients.offset((page - 1) * page_size).limit(page_size + 1))
+    return render_template('patient-archive.html', patients=patients[:page_size], archived=archived,
+                           surname=surname, page=page, has_next=len(patients) > page_size,
+                           result=request.args.get('result'))
+
+
+@app.route('/admin/patients/<int:pid>/<action>', methods=['GET', 'POST'])
+@admin_required
+def change_patient_archive_status(pid, action):
+    transitions = {
+        'archive': (Patient.ACTIVE, Patient.ARCHIVED),
+        'restore': (Patient.ARCHIVED, Patient.ACTIVE),
+    }
+    if action not in transitions:
+        abort(404)
+    previous, target = transitions[action]
+    patient = Patient.get_or_none(Patient.id == pid)
+    if patient is None:
+        abort(404)
+    if patient.status != previous:
+        abort(409, 'Статус пациента уже изменился. Вернитесь в архив пациентов.')
+    view = 'active' if action == 'archive' else 'archived'
+    surname = request.args.get('surname', '')
+    page = request.args.get('page', 1, type=int)
+    back_url = url_for('patient_archive', view=view, surname=surname, page=page)
+    if request.method == 'POST':
+        if request.form.get('confirm') != action:
+            abort(400, 'Подтвердите действие.')
+        changed = Patient.update(status=target).where((Patient.id == pid) & (Patient.status == previous)).execute()
+        if not changed:
+            abort(409, 'Статус пациента уже изменился. Вернитесь в архив пациентов.')
+        return redirect(url_for('patient_archive', view=view, surname=surname, page=page, result=action))
+    admitted = Status.select().where((Status.patient == pid) & (Status.status == 'admitted')).exists()
+    return render_template('patient-archive-confirm.html', patient=patient, action=action,
+                           admitted=admitted, back_url=back_url)
 
 
 PRINT_FIELDS = ('hospital', 'ward', 'head', 'footer')
@@ -798,7 +876,7 @@ def wardsconfig():
 @login_required
 def wardpatients(wid):
     wrd=Ward.get((Ward.id==wid) & (Ward.active))
-    patients=Status.select().where((Status.ward==wrd) & (Status.status=='admitted'))
+    patients=Status.for_active_patients().where((Status.ward==wrd) & (Status.status=='admitted'))
     return render_template('ward-patients.html', patients=patients, wid=wid)
 
 
@@ -868,6 +946,7 @@ def ward(wid):
 @app.route('/admit/<pid>', methods=['GET', 'POST'])   # госпитализировать пациента
 @login_required
 def admit(pid):
+    patient = active_patient_or_404(pid)
     if request.method=='POST':
         st={}
         wid=request.form['ward']
@@ -890,6 +969,11 @@ def admit(pid):
         st['data']=''
         wrd = Ward.get((Ward.id==st['ward']) & (Ward.active))
         templ = wrd.template
+        if not templ.active:
+            existing = Status.get_or_none((Status.patient == pid) & (Status.ward == wid) & (Status.status == 'admitted'))
+            if existing is not None:
+                return redirect(url_for('status', sid=existing.id))
+            abort(409, 'Шаблон отделения удалён. Выберите действующий шаблон в настройках отделения.')
         st['template']=templ.contents
         st['datemodified']=st['admission']
         st['whomodified']=g.doctor.id
@@ -897,7 +981,6 @@ def admit(pid):
         st['location']=''
         newst, created = Status.get_or_create(patient=pid, status='admitted', ward=wid, defaults=st)
         return redirect(url_for('status', sid=newst.id))
-    patient=Patient.get(Patient.id==pid)
     wards=Ward.select().where(Ward.active)
     return render_template('admit.html', patient=patient, wards=wards,
         dateform = date_form(dt.now(), 1,1),
@@ -906,7 +989,9 @@ def admit(pid):
 @app.route('/discharge/<sid>', methods=['GET', 'POST'])   # госпитализировать пациента
 @login_required
 def discharge(sid):
-    status=Status.get(Status.id==sid)
+    status = Status.for_active_patients().where(Status.id == sid).first()
+    if status is None:
+        abort(404)
     status.status='discharged'
     status.discharge=dt.now()
     status.save()
@@ -915,7 +1000,10 @@ def discharge(sid):
 
 def status_is_complete(data):
     if '_status_complete' in data:
-        return data['_status_complete'] is True
+        if data['_status_complete'] is not True:
+            return False
+        record_id = data.get('_status_record_id')
+        return not record_id or Record.select().where((Record.id == record_id) & Record.visible()).exists()
     # Before drafts were introduced, saving a populated status created a report.
     return bool(data.get('fields'))
 
@@ -923,14 +1011,16 @@ def status_is_complete(data):
 @app.route('/status/<sid>', methods=['GET', 'POST'])   # статус пациента в клинике
 @login_required
 def status(sid):
-    status = Status.get_or_none(Status.id == sid)
+    status = Status.for_active_patients().where(Status.id == sid).first()
     if status is None:
         abort(404)
     current_data = json.loads(status.data or '{}')
     completed = status_is_complete(current_data)
+    field_sources = {}
+    form = template_to_form(status.template, status.patient, status.data, field_sources=field_sources)
     if request.method=='POST':
-        payload = {key: value for key, value in request.form.items()
-                   if key not in ('csrf_token', 'action') and not key.startswith('_status_')}
+        payload = {key: value for key, value in legacy_template_submission(request.form, field_sources).items()
+                   if key != 'action' and not key.startswith('_status_')}
         action = request.form.get('action', 'save')
         if action not in ('save', 'complete'):
             abort(400, 'Неизвестное действие')
@@ -939,7 +1029,7 @@ def status(sid):
         if complete:
             if not {'fields', 'datafields'} <= payload.keys():
                 abort(400, 'Не удалось прочитать форму статуса.')
-            report = templatedata_to_record(json.dumps(payload, ensure_ascii=False))
+            report = templatedata_to_record(json.dumps(payload, ensure_ascii=False), field_sources=field_sources)
             if not isinstance(report, dict):
                 abort(400, 'Не удалось прочитать форму статуса.')
             observations = report.pop('datarecords')
@@ -960,8 +1050,6 @@ def status(sid):
         status.save()
         return redirect(url_for('status', sid=status.id, saved=action))
 
-    form=template_to_form(status.template, status.patient, status.data)
-
     locations = status.ward.locations
     rooms = [{'room':room.split(' ')[0], 'beds':room.split(' ')[1:]} for room in locations.split('\n')]
     if '-' in status.location:
@@ -971,20 +1059,24 @@ def status(sid):
     saved = request.args.get('saved')
     return render_template("status.html", status=status, form=form, rooms=rooms, location=location,
                            completed=completed, saved=saved == 'save',
+                           has_rich_fields='$RTE' in field_sources.values(),
                            completed_record_id=current_data.get('_status_record_id') if saved == 'complete' else None)
 
 @app.route('/printstatus/<sid>', methods=['GET', 'POST'])   # последняя запись в статусе
 @login_required
 def printstatus(sid):
-    status = Status.get_or_none(Status.id == sid)
+    status = Status.for_active_patients().where(Status.id == sid).first()
     if status is None:
         abort(404)
     data = json.loads(status.data or '{}')
     if not status_is_complete(data):
         abort(409, 'Сначала завершите статус, чтобы его распечатать.')
-    record = templatedata_to_record(status.data)
+    field_sources = {}
+    template_to_form(status.template, status.patient, field_sources=field_sources)
+    record = templatedata_to_record(status.data, field_sources=field_sources)
     record['recorddate'] = status.datemodified
     return render_template('status-print.html', record=record, status=status,
+                           has_template_signature='@signature' in field_sources.values(),
                            config=print_config_for_user(g.doctor))
 
 @app.route('/wardprintrx/<wid>',  methods=['GET', 'POST'])
@@ -992,7 +1084,7 @@ def printstatus(sid):
 def wardprintrx(wid):
     ward = Ward.get(Ward.id==wid)
     location=request.args.get('location', '')+'%'
-    status = Status.select().where((Status.ward==ward) & (Status.status=='admitted') & (Status.location ** location))
+    status = Status.for_active_patients().where((Status.ward==ward) & (Status.status=='admitted') & (Status.location ** location))
     rxs = []
     for st in status:
         if not status_is_complete(json.loads(st.data or '{}')):
@@ -1029,7 +1121,9 @@ def editbeforeprint():
 @app.route('/data_from_status/<sid>/<s>')
 @login_required
 def data_from_status(sid, s):
-    status = Status.get(Status.id==sid)
+    status = Status.for_active_patients().where(Status.id == sid).first()
+    if status is None:
+        abort(404)
     try:
         record = templatedata_to_record(status.data)
         data = [(d['text'], d['value']) for d in record['datarecords'] if d['name']==s]
@@ -1067,12 +1161,12 @@ def search_by_age():
   #      )
         
         query = Record.select().join(Patient).where(
-            (age_at_record == target_age) & word_query
+            Record.visible() & (age_at_record == target_age) & word_query
         )
         
 
         count = Record.select().join(Patient).where(
-            (age_at_record == target_age) & word_query
+            Record.visible() & (age_at_record == target_age) & word_query
         ).count()
         data[target_age] = count
 
@@ -1100,20 +1194,31 @@ def search():
         return redirect(url_for('logout'))
     records=[]
     patients=[]
-    csvs=recs=nowords=surname=words=after=before=sort=''
+    csvs = mds = recs = nowords = surname = name = fathername = words = sort = ''
+    after, before = '1900-01-01', '2100-01-01'
     if request.method=='POST':
         recs = yn(request.form, 'recs')
         csvs = yn(request.form, 'csvs')
+        mds = yn(request.form, 'mds')
         surname = yn(request.form, 'surname')
+        name = yn(request.form, 'name')
+        fathername = yn(request.form, 'fathername')
         words = yn(request.form, 'words')
         nowords = yn(request.form, 'nowords')
         sort = yn(request.form, 'sort')
-        after = yn(request.form, 'after', default='1900-01-01')
-        before = yn(request.form, 'before', default='2100-01-01')
-        patients = Patient.select().where(Patient.surname ** (surname+'%'))
-        dtn = lambda s: dt(*[int(i) for i in s.split('-')])
+        after = yn(request.form, 'after') or after
+        before = yn(request.form, 'before') or before
+        try:
+            after_date, before_date = (dt.strptime(value, '%Y-%m-%d') for value in (after, before))
+        except ValueError:
+            abort(400, 'Укажите даты записей в формате ГГГГ-ММ-ДД.')
+        patients = Patient.active()
+        for field, value in ((Patient.surname, surname), (Patient.name, name), (Patient.fathername, fathername)):
+            if value:
+                patients = patients.where(field ** (value + '%'))
         records = (Record.select()
-                    .where((Record.sort ** ('%' + sort + '%')) & (Record.recorddate < dtn(before)) & (Record.recorddate > dtn(after)) &
+                    .where(Record.visible() & (Record.sort ** ('%' + sort + '%')) &
+                           (Record.recorddate < before_date) & (Record.recorddate > after_date) &
                            (Record.patient << patients))
                             )
         for word in words.split('&'):
@@ -1126,6 +1231,9 @@ def search():
                 records = Record.select().where((Record.id << records) &
                                              ~(Record.contents **('%'+noword+'%')))
 
+
+        if mds == 'on':
+            return search_markdown_download(records)
 
         patients = (Patient.select().join(Record).where(Record.id<<records).distinct()
                           .order_by(Patient.surname, Patient.name, Patient.fathername))
@@ -1141,8 +1249,38 @@ def search():
                headers={"Content-Disposition":"attachment;filename=output.csv"})
 
     return render_template('search.html', records=records, surname=surname,
-                           words=words, after=after, before=before, sort=sort,
-                           patients=patients, nowords=nowords, recs=recs, csvs=csvs)
+                           name=name, fathername=fathername, words=words, after=after, before=before, sort=sort,
+                           patients=patients, nowords=nowords, recs=recs, csvs=csvs, mds=mds)
+
+
+def record_markdown_contents(record):
+    report = record.html
+    if record.sort == 'JSON':
+        try:
+            report = render_clinical_template(report, report=json.loads(record.contents)['value'])
+        except (ValueError, KeyError, TypeError, TemplateError):
+            report = ''
+    if report:
+        converter = html2text.HTML2Text(bodywidth=0)
+        converter.images_to_alt = True
+        text = converter.handle(clean_report_html(report)).strip()
+        if text:
+            return text
+    return record.contents.strip()
+
+
+def search_markdown_download(records):
+    ordered = records.select(Record, Patient).join(Patient).order_by(Record.recorddate, Record.id)
+
+    def generate():
+        for record in ordered.iterator():
+            patient = record.patient
+            name = ' '.join(f'{patient.surname} {patient.name} {patient.fathername}'.split())
+            name = re.sub(r'([\\\[\]*_<>\x60])', r'\\\1', name)
+            yield f'## [{name}, {record.recorddate:%d.%m.%Y}]\n\n{record_markdown_contents(record)}\n\n'
+
+    return Response(stream_with_context(generate()), content_type='text/markdown; charset=utf-8',
+                    headers={'Content-Disposition': 'attachment; filename=records.md'})
 
 
 
@@ -1167,10 +1305,10 @@ def search_2():
         sort = yn(request.form, 'sort')
         after = yn(request.form, 'after', default='1900-01-01')
         before = yn(request.form, 'before', default='2100-01-01')
-        patients = Patient.select().where(Patient.surname ** (surname+'%'))
+        patients = Patient.active().where(Patient.surname ** (surname+'%'))
         dtn = lambda s: dt(*[int(i) for i in s.split('-')])
         records = (Record.select()
-                    .where((Record.sort ** ('%'+sort+'%')) & (Record.title ** ('%'+title+'%')) &
+                    .where(Record.visible() & (Record.sort ** ('%'+sort+'%')) & (Record.title ** ('%'+title+'%')) &
                            (Record.recorddate < dtn(before)) & (Record.recorddate > dtn(after)) &
                            (Record.patient << patients))
                             )
@@ -1232,66 +1370,397 @@ def patients():
         doctor_id = Doctor.get(email=session['username'])
     except:
         return redirect(url_for('logout'))
-    name=request.args.get('name', '')
-    surname=request.args.get('surname', '')
-    fathername=request.args.get('fathername', '')
+    filters = request.values
+    name = filters.get('name', '')
+    surname = filters.get('surname', '')
+    fathername = filters.get('fathername', '')
 
-    if (name+surname+fathername!=''):
-        patients = (Patient
-                    .select()
-                    .where((Patient.name ** (name + '%')) & (Patient.fathername ** (fathername + '%')) & (Patient.surname ** (surname + '%')))
-                    .order_by(Patient.surname, Patient.name, Patient.fathername))
-    else:
-        patients = Patient.select().order_by(Patient.surname, Patient.name, Patient.fathername)
+    patients = Patient.active().order_by(Patient.surname, Patient.name, Patient.fathername, Patient.id)
+    if name or surname or fathername:
+        patients = patients.where((Patient.name ** (name + '%')) & (Patient.fathername ** (fathername + '%')) &
+                                  (Patient.surname ** (surname + '%')))
 
-    return render_template('patients.html', patients=patients, name=name, surname=surname, fathername=fathername)
+    fields, _ = patient_summary_schema()
+    fields = [field for field in fields if field['active']]
+    term = request.form.get('summary_query', '').strip()
+    field_key = request.form.get('summary_field', '')
+    selected = [field for field in fields if not field_key or field['key'] == field_key]
+    search_error = bool(field_key and not selected)
+    if search_error:
+        patients = []
+    elif term:
+        patients = find_patients_by_summary(patients, selected, term)
+
+    return render_template('patients.html', patients=patients, name=name, surname=surname, fathername=fathername,
+                           summary_fields=fields, summary_query=term, summary_field=field_key, search_error=search_error,
+                           show_visit_search=any(field['key'] == 'next_visit' for field in fields))
+
+
+@app.get('/patients/next-visits')
+@login_required
+def next_visits():
+    fields, _ = patient_summary_schema()
+    enabled = any(field['key'] == 'next_visit' and field['active'] for field in fields)
+    start = request.args.get('from', '')
+    end = request.args.get('to', '')
+    today = dt.now().date()
+    month_start = today.replace(day=1)
+    month_end = month_start + relativedelta(months=1) - tdelta(days=1)
+    results = None
+    error = ''
+    if enabled and (start or end):
+        try:
+            first = date.fromisoformat(start) if start else date.min
+            last = date.fromisoformat(end) if end else date.max
+        except ValueError:
+            error = 'Укажите даты в формате ГГГГ-ММ-ДД.'
+        else:
+            if first > last:
+                error = 'Дата начала должна быть раньше даты окончания или совпадать с ней.'
+            else:
+                results = visits_in_range(first, last)
+    return render_template('next-visits.html', enabled=enabled, start=start, end=end, results=results, error=error,
+                           yesterday=today-tdelta(days=1), month_start=month_start, month_end=month_end
+                           ), 400 if error else 200
 
 
 @app.route('/records/<id>')                                                     # список исследований
 @login_required
 def patient(id):
-    try:
-        patient = Patient.get(id=id)
-    except:
-        return 'No such patient.'
+    patient = active_patient_or_404(id)
     target=request.args.get('target', '')
     sortsin=request.args.get('sortsin', '').split('|')
     sortsout=request.args.get('sortsout', '').split('|')
     if sortsin!=['']:
-        records = (Record.select().where((Record.patient==id) &
+        records = (Record.select().where(Record.visible() & (Record.patient==id) &
                    (Record.sort << sortsin) & ~(Record.sort << sortsout))
                    .order_by(Record.recorddate.desc(), Record.id.desc()))
     else:
-        records = (Record.select().where((Record.patient==id) &
+        records = (Record.select().where(Record.visible() & (Record.patient==id) &
                    ~(Record.sort << sortsout))
                    .order_by(Record.recorddate.desc(), Record.id.desc()))
 
 
 
-    sorts = Record.select(Record.sort).where(Record.patient==id).order_by(Record.sort.desc()).distinct()
+    sorts = Record.select(Record.sort).where(Record.visible() & (Record.patient==id)).order_by(Record.sort.desc()).distinct()
     return render_template('records.html', records=records, patient=patient,
            today=dt.now(), target=target, sorts=sorts, sortsin=sortsin, sortsout=sortsout)
 
 @app.route('/patient/<id>')                                                     # список исследований
 @login_required
 def records(id):
-    patient = Patient.get(id=id)
+    patient = active_patient_or_404(id)
     wards = Status.select().where((Status.patient==id) & (Status.status=='admitted'))
-    if len(patient.records)>0:
-        rid=patient.records.order_by(Record.recorddate.desc(), Record.id.desc()).first().id
+    latest = patient.records.where(Record.visible()).order_by(Record.recorddate.desc(), Record.id.desc()).first()
+    return render_template('records-bi.html', patient=patient, wards=wards, rid=latest.id if latest else 0)
+
+
+PATIENT_SUMMARY_DEFAULTS = (
+    ('allergies', 'Аллергии и непереносимость', 'text'),
+    ('diagnoses', 'Основные диагнозы', 'text'),
+    ('medications', 'Постоянная терапия', 'text'),
+    ('notes', 'Прочие сведения', 'text'),
+    ('next_visit', 'Дата следующего визита', 'date'),
+    ('doctor_id', 'Лечащий врач', 'doctor'),
+)
+PATIENT_SUMMARY_FIELD_TYPES = {
+    'text': 'Текст',
+    'date': 'Дата',
+    'doctor': 'Пользователь',
+}
+PATIENT_SUMMARY_SCHEMA_LABEL = 'patient_summary_fields'
+
+
+def patient_summary_records(pid):
+    return Record.select().where((Record.patient == pid) & (Record.sort == PATIENT_SUMMARY_SORT)).order_by(Record.id)
+
+
+def patient_summary_transaction():
+    return db.atomic('IMMEDIATE') if isinstance(db, SqliteDatabase) else db.atomic()
+
+
+def lock_summary_patient(query):
+    return (query.for_update() if isinstance(db, MySQLDatabase) else query).first()
+
+
+def patient_summary_schema():
+    setting = (Configs.select().where(Configs.label == PATIENT_SUMMARY_SCHEMA_LABEL)
+               .order_by(Configs.id.desc()).first())
+    if setting is not None:
+        return json.loads(setting.data), setting
+    return [{'key': key, 'label': label, 'kind': kind, 'active': True}
+            for key, label, kind in PATIENT_SUMMARY_DEFAULTS], None
+
+
+@app.route('/admin/patient-summary', methods=['GET', 'POST'])
+@admin_required
+def patient_summary_settings():
+    if request.method == 'POST':
+        with patient_summary_transaction():
+            # Serialize clinic-wide settings changes, including creation of the first configuration.
+            lock_summary_patient(Doctor.select(Doctor.id).order_by(Doctor.id))
+            fields, setting = patient_summary_schema()
+            revision = setting.version if setting else 0
+            if request.form.get('schema_version', type=int) != revision:
+                abort(409, 'Настройки полей уже изменились. Откройте страницу настроек заново.')
+
+            previous = json.dumps(fields, ensure_ascii=False)
+            action = request.form.get('action')
+            if action == 'add':
+                kind = request.form.get('kind')
+                if kind not in PATIENT_SUMMARY_FIELD_TYPES:
+                    abort(400, 'Выберите тип поля.')
+                fields.append({'key': f'field_{uuid4().hex}', 'label': request.form.get('label', '').strip(),
+                               'kind': kind, 'active': True})
+            elif action == 'save':
+                active = set(request.form.getlist('active'))
+                for field in fields:
+                    field['label'] = request.form.get(f"label_{field['key']}", '').strip()
+                    field['active'] = field['key'] in active
+            else:
+                abort(400, 'Неизвестное действие.')
+
+            if any(not field['label'] or len(field['label']) > 120 for field in fields):
+                abort(400, 'Введите название каждого поля длиной до 120 символов.')
+            data = json.dumps(fields, ensure_ascii=False)
+            if len(data.encode()) > 60_000:
+                abort(400, 'Достигнут предел размера настроек полей.')
+            if data != previous:
+                if setting is None:
+                    setting = Configs(label=PATIENT_SUMMARY_SCHEMA_LABEL)
+                setting.data, setting.author, setting.date = data, g.doctor, dt.now()
+                setting.version = revision + 1
+                setting.save()
+        return redirect(url_for('patient_summary_settings', saved=1))
+
+    fields, setting = patient_summary_schema()
+    return render_template('patient-summary-settings.html', fields=fields, field_types=PATIENT_SUMMARY_FIELD_TYPES,
+                           schema_version=setting.version if setting else 0, saved=request.args.get('saved') == '1')
+
+
+def summary_doctor_name(doctor):
+    return f'{doctor.surname} {doctor.name}'.strip() or f'Пользователь № {doctor.id}'
+
+
+def summary_value_matches(field, value, term, doctor_names):
+    if value is None or value == '':
+        return False
+    if field['kind'] == 'doctor':
+        value = doctor_names.get(value, f'Пользователь № {value}')
+    elif field['kind'] == 'date' and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(value)):
+        value = f"{value} {'.'.join(reversed(value.split('-')))}"
+    return term in str(value).casefold()
+
+
+def patient_summary_values(patients):
+    summaries = (patients.join(Record).select(Patient, Record.data.alias('summary_data'))
+                 .where(Record.sort == PATIENT_SUMMARY_SORT).order_by_extend(Record.id).objects())
+    previous_id = None
+    for patient in summaries.iterator():
+        if patient.id == previous_id:
+            continue
+        previous_id = patient.id
+        try:
+            values = json.loads(patient.summary_data)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(values, dict):
+            yield patient, values
+
+
+def find_patients_by_summary(patients, fields, term):
+    if not fields:
+        return []
+    doctor_names = {}
+    if any(field['kind'] == 'doctor' for field in fields):
+        doctor_names = {doctor.id: summary_doctor_name(doctor) for doctor in
+                        Doctor.select(Doctor.id, Doctor.name, Doctor.surname)}
+    term = term.casefold()
+    return [patient for patient, values in patient_summary_values(patients)
+            if any(summary_value_matches(field, values.get(field['key']), term, doctor_names) for field in fields)]
+
+
+def visits_in_range(first, last):
+    patients = Patient.active().order_by(Patient.surname, Patient.name, Patient.fathername, Patient.id)
+    visits = []
+    for patient, values in patient_summary_values(patients):
+        try:
+            visit = date.fromisoformat(values.get('next_visit', ''))
+        except (ValueError, TypeError):
+            continue
+        if first <= visit <= last:
+            visits.append((patient, visit))
+    return sorted(visits, key=lambda row: row[1])
+
+
+def ordinary_record_sort(value):
+    if value.strip().casefold() == PATIENT_SUMMARY_SORT:
+        abort(400, 'Этот тип записи зарезервирован для общих сведений о пациенте.')
+    return value
+
+
+def migrate_patient_summaries():
+    legacy = Configs.select(Configs.id, Configs.label).where(Configs.label.startswith('patient_summary:'))
+    for source_id, label in list(legacy.order_by(Configs.date.desc(), Configs.id.desc()).tuples()):
+        match = re.fullmatch(r'patient_summary:([1-9][0-9]{0,18})', label)
+        if not match:
+            continue
+        pid = int(match[1])
+        with patient_summary_transaction():
+            patient = lock_summary_patient(Patient.select().where(Patient.id == pid))
+            if patient is None or patient_summary_records(pid).exists():
+                continue
+            source = Configs.get_or_none((Configs.id == source_id) & (Configs.label == label))
+            if source is None:
+                continue
+            try:
+                values = json.loads(source.data)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(values, dict):
+                continue
+            Record.create(patient=patient, author=source.author_id, title=PATIENT_SUMMARY_TITLE,
+                          sort=PATIENT_SUMMARY_SORT, active=False, data=source.data, contents='', html='',
+                          recorddate=source.date, created=source.date, modified=source.date, version=source.version)
+            source.label = f'migrated_patient_summary:{pid}'
+            source.save(only=[Configs.label])
+
+
+def save_patient_summary_version(entry, values):
+    snapshot = {
+        **values,
+        '_editor': summary_doctor_name(entry.author),
+    }
+    previous = model_to_dict(entry, recurse=False, exclude=[Record.id, Record.author, Record.patient])
+    previous.update(current=entry, data=json.dumps(snapshot, ensure_ascii=False), active=False)
+    Record_old.create(**previous)
+
+
+def submitted_summary_values(fields):
+    values = {}
+    doctor_ids = set()
+    for field in fields:
+        key, kind = field['key'], field['kind']
+        name = 'doctor' if key == 'doctor_id' else key
+        value = request.form.get(name, '').strip()
+        if kind == 'text' and len(value) > 3000:
+            abort(400, 'Каждое текстовое поле должно содержать не более 3000 символов.')
+        if kind == 'date' and value:
+            try:
+                value = dt.strptime(value, '%Y-%m-%d').date().isoformat()
+            except ValueError:
+                abort(400, 'Укажите дату в формате ГГГГ-ММ-ДД.')
+        if kind == 'doctor':
+            doctor_id = request.form.get(name, type=int)
+            if value:
+                if doctor_id is None or not 0 < doctor_id < 2**63:
+                    abort(400, 'Выберите пользователя из списка.')
+                doctor_ids.add(doctor_id)
+            value = doctor_id
+        values[key] = value
+    if doctor_ids and Doctor.select().where(Doctor.id.in_(doctor_ids)).count() != len(doctor_ids):
+        abort(400, 'Выберите пользователя из списка.')
+    return values
+
+
+@app.route('/patient/<int:pid>/summary', methods=['GET', 'POST'])
+@login_required
+def patient_summary(pid):
+    patient_query = Patient.active().where(Patient.id == pid)
+    summary_query = patient_summary_records(pid)
+    conflict = False
+    schema_conflict = False
+    if request.method == 'POST':
+        with patient_summary_transaction():
+            patient = lock_summary_patient(patient_query)
+            if patient is None:
+                abort(404)
+            fields, setting = patient_summary_schema()
+            schema_version = setting.version if setting else 0
+            active_fields = [field for field in fields if field['active']]
+            values = submitted_summary_values(active_fields)
+            entry = summary_query.first()
+            revision = entry.version if entry else 0
+            submitted_schema = request.form.get('schema_version', 0, type=int)
+            submitted_revision = request.form.get('revision', type=int)
+            schema_conflict = submitted_schema != schema_version
+            conflict = schema_conflict or submitted_revision != revision
+            if not conflict and active_fields:
+                previous = json.loads(entry.data) if entry else {}
+                if entry is None or any(previous.get(key, None if value is None else '') != value
+                                        for key, value in values.items()):
+                    data = json.dumps({**previous, **values}, ensure_ascii=False)
+                    if len(data.encode()) > 60_000:
+                        abort(400, 'Общие сведения превышают допустимый объём. Сократите текст.')
+                    now = dt.now()
+                    if entry is None:
+                        entry = Record(patient=patient, title=PATIENT_SUMMARY_TITLE, sort=PATIENT_SUMMARY_SORT,
+                                       contents='', html='', created=now, recorddate=now)
+                    else:
+                        save_patient_summary_version(entry, previous)
+                    entry.data = data
+                    entry.author = g.doctor
+                    entry.active = False
+                    entry.modified = now
+                    entry.version = revision + 1
+                    entry.save()
+        if not conflict:
+            return redirect(url_for('patient_summary', pid=pid, saved=1))
+        revision, schema_version = submitted_revision, submitted_schema
     else:
-        rid=0
-    return render_template('records-bi.html', patient=patient, wards=wards, rid=rid)
+        patient = patient_query.first()
+        if patient is None:
+            abort(404)
+        fields, setting = patient_summary_schema()
+        schema_version = setting.version if setting else 0
+        active_fields = [field for field in fields if field['active']]
+        entry = summary_query.first()
+        values = json.loads(entry.data) if entry else {}
+        revision = entry.version if entry else 0
+    history = [(version, json.loads(version.data)) for version in
+               entry.versions.where(Record_old.version < entry.version).order_by(Record_old.version.desc())] if entry else []
+    doctor_keys = [field['key'] for field in fields if field['kind'] == 'doctor']
+    doctors_by_id = {}
+    if doctor_keys:
+        saved_doctor_ids = {summary.get(key) for _, summary in history for key in doctor_keys}
+        saved_doctor_ids.update(values.get(key) for key in doctor_keys)
+        saved_doctor_ids.discard(None)
+        doctors = (Doctor.select().where((Doctor.active == 1) | Doctor.id.in_(saved_doctor_ids))
+                   .order_by(Doctor.surname, Doctor.name))
+        doctors_by_id = {doctor.id: doctor for doctor in doctors}
+    return render_template('patient-summary.html', patient=patient, summary=values, entry=entry,
+                           fields=fields, active_fields=active_fields, revision=revision, doctors=doctors_by_id,
+                           schema_version=schema_version, schema_conflict=schema_conflict, history=history,
+                           saved=request.args.get('saved') == '1', conflict=conflict), 409 if conflict else 200
+
+
+def can_remove_record(record):
+    if not record.active or record.sort == PATIENT_SUMMARY_SORT:
+        return False
+    if is_admin(app, g.doctor):
+        return True
+    now = dt.now()
+    return record.author_id == g.doctor.id and now - tdelta(hours=6) < record.created <= now
+
+
+@app.post('/record/<int:rid>/remove')
+@login_required
+def remove_record(rid):
+    record = Record.get_or_none((Record.id == rid) & Record.visible())
+    if record is None:
+        abort(404)
+    if not can_remove_record(record):
+        abort(403)
+    Record.update(active=False).where((Record.id == rid) & Record.visible()).execute()
+    return redirect(url_for('records', id=record.patient_id))
 
 
 @app.route('/recordprint/<rid>', methods=['GET', 'POST'])                                                     # распечатать исследование
 @login_required
 def recordprint(rid):
-    try:
-        record = Record.get(id=rid)
-        patient = record.patient
-    except:
-        return 'No such record.'
+    record = Record.get_or_none((Record.id == rid) & Record.visible())
+    if record is None:
+        abort(404)
 
     config = print_config_for_user(g.doctor)
     return render_template('record-print.html', record=record, config=config)
@@ -1299,11 +1768,9 @@ def recordprint(rid):
 @app.route('/recordduplicate/<rid>', methods=['GET', 'POST']) # сделать дубль исследования и открыть его в режиме редактирования
 @login_required
 def record_duplicate(rid):
-    try:
-        record = Record.get(id=rid)
-        patient = record.patient
-    except:
-        return 'Записей нет.'
+    record = Record.get_or_none((Record.id == rid) & Record.visible())
+    if record is None:
+        abort(404)
     new = model_to_dict(record)
     new.pop("id")
     new['author']=g.doctor
@@ -1321,11 +1788,12 @@ def record_duplicate(rid):
 @app.route('/record/<rid>', methods=['GET', 'POST'])                                                     # исследование
 @login_required
 def record(rid):
-    try:
-        record = Record.get(id=rid)
-        patient = record.patient
-    except:
+    if rid == '0':
         return 'Записей нет.'
+    record = Record.get_or_none((Record.id == rid) & Record.visible())
+    if record is None:
+        abort(404)
+    patient = record.patient
     if request.method == 'POST' and record.author_id != g.doctor.id:
         abort(403)
     mode=request.args.get('m', 'view')
@@ -1360,13 +1828,13 @@ def record(rid):
 
         record.modified=dt.now()
         record.version += 1
-        record.save()
+        record.save(only=record.dirty_fields)
         mode = 'view'
         isnew = 'saved'
     elif request.method == 'POST' and record.sort != 'JSON':                              # модификация исследования
         contents = request.form['contents']
         title = request.form['title']
-        sort = request.form['sort']
+        sort = ordinary_record_sort(request.form['sort'])
 
         date_str = ' '.join([request.form.get('record_date', "1955-05-05"),              # echodata 4.0
                                request.form.get('record_time', "22:22")])
@@ -1396,7 +1864,7 @@ def record(rid):
             record.sort=sort
             record.recorddate=recorddate
             record.version += 1
-            record.save()
+            record.save(only=record.dirty_fields)
             save_record_attachment(record)
         mode = 'view'
         isnew = 'saved'
@@ -1404,22 +1872,21 @@ def record(rid):
     if record.sort == 'JSON':
         jscont = json.loads(record.contents)
         return render_template('record_json.html', record=record, patient=patient, isnew=isnew, \
-            mode=mode, date_form=date_form(record.recorddate,1,1), time_form=time_form(record.recorddate),
+            mode=mode, can_remove=can_remove_record(record), date_form=date_form(record.recorddate,1,1), time_form=time_form(record.recorddate),
             view=(jscont['default'] if 'default' in jscont else 'json'),
             html=render_clinical_template(record.html, report=jscont['value'])
             )
 
     return render_template('record.html', record=record, patient=patient, isnew=isnew, \
-        mode=mode, date_form=date_form(record.recorddate,1,1), time_form=time_form(record.recorddate))    # модификация/просмотр исследования занесены в темплейт (в зависимости от атрибута ?edit )
+        mode=mode, can_remove=can_remove_record(record), date_form=date_form(record.recorddate,1,1), time_form=time_form(record.recorddate))    # модификация/просмотр исследования занесены в темплейт (в зависимости от атрибута ?edit )
 
 @app.route('/version/<rid>', methods=['GET', 'POST'])                                                     # исследование
 @login_required
 def version(rid):
-    try:
-        record = Record.get(id=rid)
-        patient = record.patient
-    except:
-        return 'No such record.'
+    record = Record.get_or_none((Record.id == rid) & Record.visible())
+    if record is None:
+        abort(404)
+    patient = record.patient
     versions = record.versions
 
     act = request.args.get('a', '')
@@ -1440,10 +1907,10 @@ def version(rid):
             record.data = version.data
             record.modified=dt.now()
             record.title=version.title
-            record.sort=version.sort
+            record.sort=ordinary_record_sort(version.sort)
             record.recorddate=version.recorddate
             record.version += 1
-            record.save()
+            record.save(only=record.dirty_fields)
             return redirect(url_for('record', rid=rid))
 
     return render_template('versions.html', record=record, patient=patient, \
@@ -1485,36 +1952,31 @@ def newpatient():
             return 'Такой больной уже есть! %d' % len(old)
     return render_template("newpatient.html", date_form=date_form(dt(year=1900, day=1, month=1), 0, dt.now().year-1900))
 
+
 @app.route('/editpatient/<pid>', methods=['GET', 'POST'])            # поменять данные больного
 @login_required
 def edit_patient(pid):
-    try:
-        patient=Patient.get(id=pid)
-    except:
-        return('Нет такого пациента.')
+    patient = active_patient_or_404(pid)
+    can_edit_name = is_admin(app, g.doctor)
     if request.method == 'POST':
-        patient.name = request.form['name']
-        patient.surname = request.form['surname']
-        patient.fathername = request.form['fathername']
+        name_fields = ('name', 'surname', 'fathername')
+        submitted_names = {field: request.form[field] for field in name_fields if field in request.form}
+        if not can_edit_name and any(value != getattr(patient, field) for field, value in submitted_names.items()):
+            abort(403, 'ФИО пациента может изменить только администратор.')
         try:
-            patient.dob = dt.strptime(request.form['record_date'], '%Y-%m-%d')
-            
-        except:
-            patient.dob = dt.strptime('01-01-1900', '%m-%d-%Y')
-        try:
-            patient.sex = request.form['sex']
-        except:
-            patient.sex = '*'
-        patient.address = request.form['address']
-        patient.phone = request.form['phone']
-        patient.email = request.form['email']
-        patient.comments = request.form['comments']
+            dob = dt.strptime(request.form['record_date'], '%Y-%m-%d')
+        except ValueError:
+            abort(400, 'Укажите дату рождения в формате ГГГГ-ММ-ДД.')
 
-        patient.save()
+        fields = {field: request.form[field] for field in ('address', 'phone', 'email', 'comments')}
+        fields.update(dob=dob, sex=request.form.get('sex', '*'))
+        if can_edit_name:
+            fields.update(submitted_names)
 
-#        return redirect(url_for('records', id=patient.id))
+        Patient.update(**fields).where((Patient.id == patient.id) & (Patient.status == Patient.ACTIVE)).execute()
+        patient = active_patient_or_404(pid)
 
-    return render_template("editpatient.html", patient=patient, date_form=date_form(patient.dob, patient.dob.year-1900, dt.now().year-patient.dob.year))
+    return render_template("editpatient.html", patient=patient, can_edit_name=can_edit_name, date_form=date_form(patient.dob, 0))
 
 
 
@@ -1539,10 +2001,7 @@ def visible_new_templates(model, group):
 @login_required
 def newrecord(id):
     templates = [item for item in visible_new_templates(Template, 'legacy') if not is_legacy_print_blank(item.sort)]
-    try:
-        patient = Patient.get(id=id)
-    except:
-        return 'No such patient.'
+    patient = active_patient_or_404(id)
 
     return render_template("choosetemplate.html", id=id, templates=templates, patient=patient)
 
@@ -1550,10 +2009,7 @@ def newrecord(id):
 @login_required
 def newform(id):
     templates = visible_new_templates(TemplateForm, 'excel').order_by(TemplateForm.id.desc())
-    try:
-        patient = Patient.get(id=id)
-    except:
-        return 'No such patient.'
+    patient = active_patient_or_404(id)
 
     return render_template("choosetemplateform.html", id=id, templates=templates, patient=patient)
 
@@ -1562,10 +2018,7 @@ def newform(id):
 @login_required
 def chooseform(id):
     templates = [item for item in visible_new_templates(Template, 'legacy') if is_legacy_print_blank(item.sort)]
-    try:
-        patient = Patient.get(id=id)
-    except:
-        return 'No such patient.'
+    patient = active_patient_or_404(id)
 
     return render_template("chooseform.html", id=id, templates=templates, patient=patient)
 
@@ -1574,7 +2027,7 @@ def chooseform(id):
 @app.route('/templateforms', methods=['GET', 'POST'])            # шаблоны
 @login_required
 def templateforms():
-    templateforms = templates_with_author(TemplateForm)
+    templateforms = templates_with_author(TemplateForm).where(TemplateForm.active)
     return render_template("templateforms.html", templateforms=templateforms,
                            can_manage_all=is_admin(app, g.doctor))
 
@@ -1583,7 +2036,7 @@ def templateforms():
 @login_required
 def opentemplateform(id):
     try:
-        templateform = TemplateForm.get(id=id)
+        templateform = TemplateForm.get((TemplateForm.id == id) & TemplateForm.active)
     except:
         return(f'No form {id}')
     echo = {}
@@ -1603,7 +2056,7 @@ def opentemplateform(id):
 @app.route('/templates', methods=['GET', 'POST'])            # шаблоны
 @login_required
 def templates():
-    templates = list(templates_with_author(Template))
+    templates = list(templates_with_author(Template).where(Template.active))
     editable_ids = {item.id for item in templates if can_edit_legacy_template(item)}
     return render_template("templates.html", templates=templates, editable_ids=editable_ids)
 
@@ -1612,7 +2065,7 @@ def templates():
 @app.route('/newtemplateform/<int:id>', methods=['GET', 'POST'])
 @login_required
 def newtemplateform(id=0):
-    template = TemplateForm.get_or_none(TemplateForm.id == id) if id else None
+    template = TemplateForm.get_or_none((TemplateForm.id == id) & TemplateForm.active) if id else None
     if id and template is None:
         abort(404)
     if template is not None and template.author_id != g.doctor.id and not is_admin(app, g.doctor):
@@ -1639,13 +2092,16 @@ def newtemplateform(id=0):
             for field in ['title', 'sort', 'description', 'comments']:
                 setattr(template, field, request.form.get(field, ''))
             template.title = template.title or filename
-            template.sort = template.sort or 'исследование'
+            template.sort = ordinary_record_sort(template.sort or 'исследование')
             template.modified = dt.now()
             template.xlsx_file = filename
             template.version += 1
             if built:
                 template.template_html, template.template_print = built['html'], built['printable']
-            template.save()
+            if id:
+                template.save(only=template.dirty_fields)
+            else:
+                template.save()
         return redirect(url_for('templateforms'))
     return render_template('newtemplateform.html', templateform=template or {'title':'', 'sort':'', 'description':'', 'comments':'', 'id':''})
 
@@ -1666,7 +2122,7 @@ def can_edit_legacy_template(template):
 def legacy_template_fields():
     fields = {key: request.form.get(key, '') for key in ('title', 'sort', 'comments', 'contents')}
     fields['title'] = fields['title'].strip()
-    fields['sort'] = fields['sort'].strip()
+    fields['sort'] = ordinary_record_sort(fields['sort'].strip())
     if not fields['title'] or len(fields['title']) > 255 or len(fields['sort']) > 255:
         abort(400, 'Введите название шаблона и проверьте длину названия и типа (до 255 символов).')
     if legacy_template_requires_admin(fields['sort']) and not is_admin(app, g.doctor):
@@ -1698,7 +2154,7 @@ def templatesconfig():
 @app.route('/edittemplate/<int:id>', methods=['GET', 'POST'])            # редактировать старый шаблон
 @login_required
 def edittemplate(id):
-    template = Template.get_or_none(Template.id == id)
+    template = Template.get_or_none((Template.id == id) & Template.active)
     if template is None:
         abort(404)
     if not can_edit_legacy_template(template):
@@ -1714,18 +2170,41 @@ def edittemplate(id):
             setattr(template, field, value)
         template.modified = dt.now()
         template.version += 1
-        template.save()
+        template.save(only=template.dirty_fields)
         return redirect(url_for('edittemplate', id=id))
 
     return render_template("edittemplate.html", template=template)
 
 
+def remove_owned_template(model, template_id):
+    template = model.get_or_none((model.id == template_id) & model.active)
+    if template is None:
+        abort(404)
+    if template.author_id != g.doctor.id:
+        abort(403)
+    model.update(active=False).where((model.id == template_id) & model.active).execute()
+
+
+@app.post('/templates/<int:template_id>/remove')
+@login_required
+def remove_template(template_id):
+    remove_owned_template(Template, template_id)
+    return redirect(url_for('templates'))
+
+
+@app.post('/templateforms/<int:template_id>/remove')
+@login_required
+def remove_template_form(template_id):
+    remove_owned_template(TemplateForm, template_id)
+    return redirect(url_for('templateforms'))
+
+
 @app.route('/prefilltemplateform/<tid>/<pid>/<rid>', methods=['GET', 'POST'])
 @login_required
 def prefilltemplateform(tid='0', pid='0', rid='0'):
-    patient = Patient.get_or_none(Patient.id == pid)
-    template = TemplateForm.get_or_none(TemplateForm.id == tid)
-    if not patient or not template:
+    patient = active_patient_or_404(pid)
+    template = TemplateForm.get_or_none((TemplateForm.id == tid) & TemplateForm.active)
+    if not template:
         abort(404)
     PrefillDraft.delete().where(PrefillDraft.created < dt.now()-tdelta(hours=1)).execute()
     if request.method == 'POST':
@@ -1777,10 +2256,9 @@ def filltemplateform(tid='0', pid='0', rid='0'):
         templateform = TemplateForm.get(id=tid)
     except:
         return(f'No form {tid}')
-    try:
-        patient = Patient.get(id=pid)
-    except:
-        return(f'No patient {pid}')
+    if rid == '0' and not templateform.active:
+        abort(404)
+    patient = active_patient_or_404(pid)
 
     echo = {}
     token = session.pop('prefill_token', None)
@@ -1792,8 +2270,9 @@ def filltemplateform(tid='0', pid='0', rid='0'):
             abort(409, 'The prefill selection expired or belongs to a different patient/form')
         echo = json.loads(draft.payload)
         draft.delete_instance()
+    selected_record = None
     if rid != '0':
-        selected_record = Record.get_or_none(Record.id == rid)
+        selected_record = Record.get_or_none((Record.id == rid) & Record.visible())
         if selected_record is None or selected_record.patient_id != patient.id:
             abort(404)
         if request.method == 'POST' and selected_record.author_id != g.doctor.id:
@@ -1810,7 +2289,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
             
             rec = Record.create(patient=patient, 
                                 title=echo.get('_title', templateform.title), 
-                                sort=echo.get('_sort', templateform.sort),
+                                sort=ordinary_record_sort(echo.get('_sort', templateform.sort)),
                                 html = "",
                                 data = json.dumps(echo),
                                 recorddate = dt.strptime(f"{echo['_date']} {echo['_time']}", "%Y-%m-%d %H:%M"),                      
@@ -1823,7 +2302,7 @@ def filltemplateform(tid='0', pid='0', rid='0'):
             rec.contents= html2text.html2text(rec.html)
             rec.save()
         if rid!='0':
-            rec = Record.get(id=rid)
+            rec = selected_record
 
             old = model_to_dict(rec)
             old.pop("patient")
@@ -1839,35 +2318,39 @@ def filltemplateform(tid='0', pid='0', rid='0'):
                 rec.data = json.dumps(echo)
                 rec.contents = html2text.html2text(html)
                 rec.title = echo['_title']
-                rec.sort = echo['_sort']
+                rec.sort = ordinary_record_sort(echo['_sort'])
                 rec.recorddate = dt.strptime(f"{echo['_date']} {echo['_time']}", "%Y-%m-%d %H:%M")
                 rec.modified = dt.now()
                 rec.version+=1
-                rec.save()
+                rec.save(only=rec.dirty_fields)
         return redirect(url_for("filltemplateform", rid=rec.id, pid=pid, tid=tid, n= n))
     else: # request not post
-        try:
-            rec = Record.get(id=rid)
+        if selected_record is not None:
+            rec = selected_record
             echo = {**json.loads(rec.data), **echo}
-        except:
+        else:
             rec={'recorddate': dt.now(),
                  'title': templateform.title, 
                  'sort': templateform.sort,
                  'id': 0}
     if is_old:
         config = print_config_for_user(g.doctor)
-        return render_template("record_form_print.html", record=rec, config=config)
+        return render_template("record_form_print.html", record=rec, config=config,
+                               can_remove=selected_record is not None and can_remove_record(selected_record))
     echo['_SIGNATURE'] = g.doctor.signature
 #    return html_escape(templateform.template_html)
-    return render_clinical_template(templateform.template_html, echo=echo, patient=patient,
-                                 record=rec)
+    return render_clinical_template(templateform.template_html, echo=echo, patient=patient, record=rec,
+                                    can_remove=selected_record is not None and can_remove_record(selected_record))
     
 
 @app.route('/filltemplate/<tid>/<pid>', methods=['GET', 'POST'])            # заполнить шаблон на исследование (tid -- номер шаблона, pid -- номер пациента)
 @login_required
 def filltemplate(tid=0, pid=0):
-    template = Template.get(id=tid)
-    patient = Patient.get(id=pid)
+    template = Template.get_or_none((Template.id == tid) & Template.active)
+    if template is None:
+        abort(404)
+    ordinary_record_sort(template.sort)
+    patient = active_patient_or_404(pid)
     if template.contents.strip() == '$RTE':
         if request.method == 'POST':
             try:
@@ -1894,34 +2377,37 @@ def filltemplate(tid=0, pid=0):
         rec = Record.create(patient=patient, title=template.title,  sort=template.sort,\
             **record, recorddate=dt.now(), created=dt.now(), modified=dt.now(), author=g.doctor)
         return redirect(url_for('record', rid=rec.id, m='view', n='new'))
-    elif request.method == 'POST'  and template.sort!='JSON':
-        data = json.dumps(request.form)
-        record = templatedata_to_record(data)
+    if template.sort == 'JSON':
+        return render_template("filltemplate_json.html", patient=patient, template=template,
+                               date_form=date_form(dt.now(), 1, 1), time_form=time_form(dt.now()))
+    field_sources = {}
+    form = template_to_form(template.contents, patient, field_sources=field_sources)
+    has_rich_fields = '$RTE' in field_sources.values()
+    if request.method == 'POST':
+        payload = legacy_template_submission(request.form, field_sources)
+        record = templatedata_to_record(json.dumps(payload), field_sources=field_sources)
         observations = record.pop('datarecords')
         rec = Record.create(patient=patient, title=template.title,  sort=template.sort,\
             **record, created=dt.now(), modified=dt.now(), author=g.doctor)
         for datarec in observations:
             Datarecord.create(author=g.doctor, patient=patient, record=rec,
                               **datarec, created=dt.now(), modified=dt.now())
+        if has_rich_fields:
+            save_record_attachment(rec)
         return redirect(url_for('record', rid=rec.id, m='view', n='new'))
-    if template.sort=='JSON':                                 ## новая запись JSON JSON
-        return render_template("filltemplate_json.html",
-            patient=patient, template=template, date_form=date_form(dt.now(),1,1),
-            time_form=time_form(dt.now()))
-    else:
-        return render_template("filltemplate.html", form=template_to_form(template.contents, patient),
-            patient=patient, template=template, date_form=date_form(dt.now(),1,1),
-            time_form=time_form(dt.now()))
+    return render_template("filltemplate.html", form=form, has_rich_fields=has_rich_fields,
+                           patient=patient, template=template, date_form=date_form(dt.now(), 1, 1),
+                           time_form=time_form(dt.now()))
 
 
 
 @app.route('/fillform/<tid>/<pid>', methods=['GET', 'POST'])            # заполнить одноразовый бланк
 @login_required
 def fillform(tid=0, pid=0):
-    template = Template.get(id=tid)
-    if not is_legacy_print_blank(template.sort):
+    template = Template.get_or_none((Template.id == tid) & Template.active)
+    if template is None or not is_legacy_print_blank(template.sort):
         abort(404)
-    patient = Patient.get(id=pid)
+    patient = active_patient_or_404(pid)
     return render_clinical_template(template.contents, patient=patient, datetime=dt.now())
 
 
@@ -1930,7 +2416,7 @@ def yn(data, s, default=''):                 # get data from dict without errors
     if s in data: return data[s]
     return default
 
-def template_to_form(template, patient=patient, datajson='{}'):
+def template_to_form(template, patient=patient, datajson='{}', *, field_sources=None):
     form = []
     fields= []
     datafields = []
@@ -1983,8 +2469,10 @@ def template_to_form(template, patient=patient, datajson='{}'):
         elif line[0] in '][':            # открытие или закрытие группы
             form.append(f_hidden.format(value=line[0], name='item'+str(i), visible=safe_html(line[1:])))
         elif line[0] in '>=':            # константы
+            label = legacy_bold_label(line[1:])
+            visible = '<hr>' if line == '>___' else legacy_bold_html(label) if label else safe_html(line[1:])
             form.append(('<br>' if line[0]=='>' else '')+f_hidden.format(
-                value=html_escape(line), name='item'+str(i), visible=safe_html(line[1:])))
+                value=html_escape(line), name='item'+str(i), visible=visible))
         elif line[0]=='+':
             form.append(f_checkbox.format(name='item'+str(i), value=html_escape(line), visible=safe_html(line[1:]),
                         checked=('checked' if yn(data, 'item'+str(i))==line else '')))
@@ -1994,6 +2482,10 @@ def template_to_form(template, patient=patient, datajson='{}'):
                         checked=('checked' if yn(data, 'item'+str(i))==line else '')))
         elif line[0]=='#':
             form.append(f_text.format(name='item'+str(i), value=html_escape(yn(data, 'item'+str(i))), size=len(line.split('#'))))
+        elif line == '$RTE':
+            value = clean_report_html(yn(data, 'item'+str(i)))
+            form.append(f'<br><textarea id="item{i}" name="item{i}" rows="9" style="width:100%" '
+                        f'data-legacy-rich aria-label="Форматированный текст">{html_escape(value)}</textarea>')
         elif line[0]=='$':
             try:
                 form.append(f_textarea.format(name = 'item'+str(i), rows=int(line[1]), value=html_escape(yn(data, 'item'+str(i)))))
@@ -2024,7 +2516,11 @@ def template_to_form(template, patient=patient, datajson='{}'):
 
 
         if line[0] in '{p\\@][>=+-#$>=':
-            if k==i: fields.append('item'+str(i))
+            if k == i:
+                field = 'item' + str(i)
+                fields.append(field)
+                if field_sources is not None:
+                    field_sources[field] = line
             catchdata=0
             i+=1
             last = line[0]
@@ -2036,6 +2532,31 @@ def template_to_form(template, patient=patient, datajson='{}'):
     form.append(f_hidden.format(name='patient_id', value=patient.id, visible=''))
 
     return '\n'.join(form)
+
+
+def legacy_template_submission(form, field_sources):
+    payload = {key: value for key, value in form.items() if key != 'csrf_token'}
+    for field, source in field_sources.items():
+        if source == '@signature':
+            payload[field] = '=' + g.doctor.signature
+        elif source == '$RTE':
+            payload[field] = clean_report_html(payload.get(field, ''))
+    return payload
+
+
+def legacy_bold_label(value):
+    match = re.fullmatch(r"\*\*\s*(.+?)\s*\*\*\s*(:?)", value.strip())
+    return match.groups() if match else None
+
+
+def legacy_bold_html(label):
+    title, suffix = label
+    return f'<strong>{html_escape(title)}</strong>{suffix}'
+
+
+class LegacyRenderedBlock(NamedTuple):
+    text: str
+    html: str
 
 
 class LegacyTemplateHeading(NamedTuple):
@@ -2053,8 +2574,7 @@ class LegacyTemplateHeading(NamedTuple):
         label = html_escape(self.title)
         if anchor is not None:
             label = f'<a name="tit{anchor}">{label}</a>'
-        # Legacy text formatting doubles double quotes before Markdown conversion.
-        size_class = f" class='status-heading-{self.size}'" if self.size else ''
+        size_class = f' class="status-heading-{self.size}"' if self.size else ''
         return f'<h3{size_class}>{label}</h3>'
 
 
@@ -2062,10 +2582,102 @@ def format_legacy_record_text(fragments):
     text = ''.join(fragment if fragment == '\n' else fragment + ' ' for fragment in fragments)
     text = text.strip().replace('\r', '').replace(' \n', '\n').replace('\n ', '\n')
     text = text.replace(',\n', '.\n').replace('\n.', '\n').replace(',.', '.').replace('..', '.')
-    return text.replace(' ,', ',').replace(':,', ':').replace(':.', ':').replace('"', '""')
+    return text.replace(' ,', ',').replace(':,', ':').replace(':.', ':')
 
 
-def templatedata_to_record(datastring):  # text, date, datarecords
+def legacy_record_fragments(data, fields, sources):
+    sections = [[]]
+    has_value = [False]
+
+    def close_group():
+        section = sections.pop()
+        if has_value.pop():
+            sections[-1].extend(section)
+            has_value[-1] = True
+
+    for field in fields:
+        value = yn(data, field).strip()
+        source = sources.get(field, '')
+        if not value:
+            continue
+        if source == '$RTE' or source == '@signature':
+            if source == '@signature':
+                value = value.removeprefix('=').replace('\n', '<br>')
+            html = clean_report_html(value)
+            plain = html2text.html2text(html).strip()
+            if plain:
+                sections[-1].append(LegacyRenderedBlock(plain, f'<div>{html}</div>'))
+                has_value[-1] = True
+        elif source.startswith(('#', '$')):
+            sections[-1].append(value)
+            has_value[-1] = True
+        elif value[0] == '[':
+            sections.append([])
+            has_value.append(False)
+        elif value[0] == ']':
+            if len(sections) > 1:
+                close_group()
+        elif value[0] == '{':
+            sections[-1].append(LegacyTemplateHeading.parse(value))
+        elif value[0] in '>=@':
+            label = legacy_bold_label(value[1:])
+            if value[0] == '>' and label:
+                title, suffix = label
+                sections[-1].append(LegacyRenderedBlock(f'**{title}**{suffix}', f'<p>{legacy_bold_html(label)}</p>'))
+            elif value == '>___':
+                sections[-1].append(LegacyRenderedBlock('___', '<hr>'))
+            else:
+                sections[-1].append(('\n' if value[0] == '>' else '') + value[1:])
+        elif value[0] == 'p':
+            sections[-1].append('<p><br></p>' * len(value))
+        else:
+            text = value[1:] if value[0] in '+-\\' else value
+            if text:
+                sections[-1].append(text)
+                has_value[-1] = True
+    while len(sections) > 1:
+        close_group()
+    return sections[0]
+
+
+def render_legacy_record_fragments(fragments):
+    plain = []
+    report = []
+    pending = []
+
+    def render_text():
+        if not pending:
+            return
+        lines = format_legacy_record_text(pending).split('\n')
+        markdown_lines = []
+        previous_list = False
+        for line in lines:
+            is_list = bool(re.match(r'^(?:\d+\.|[-+*])\s+', line))
+            if is_list != previous_list and markdown_lines and markdown_lines[-1].strip() and line.strip():
+                markdown_lines.append('')
+            markdown_lines.append(line)
+            previous_list = is_list
+        for i in range(len(markdown_lines) - 1):
+            if markdown_lines[i] and markdown_lines[i + 1]:
+                markdown_lines[i] += '  '
+        report.append(markdn('\n'.join(markdown_lines)))
+        pending.clear()
+
+    for fragment in fragments:
+        if isinstance(fragment, LegacyTemplateHeading):
+            fragment = LegacyRenderedBlock(fragment.title, fragment.to_html())
+        if isinstance(fragment, LegacyRenderedBlock):
+            render_text()
+            plain.append(f'\n\n{fragment.text}\n')
+            report.append(fragment.html)
+        else:
+            plain.append(fragment)
+            pending.append(fragment)
+    render_text()
+    return format_legacy_record_text(plain), '\n'.join(report)
+
+
+def templatedata_to_record(datastring, *, field_sources=None):  # text, date, datarecords
     try:
         data = json.loads(datastring)
     except:
@@ -2073,57 +2685,12 @@ def templatedata_to_record(datastring):  # text, date, datarecords
     fields = data['fields']
     datafields = data['datafields']
 
-    raw_results=[]
-    for field in fields.split('|'):
-        raw_results.append(yn(data , field))
-    data_results=[]
-    df=0
-    for datafield in datafields.split('|'):
-        fieldname = yn(data, datafield)
-        data_results.append([fieldname.strip(), yn(data, datafield.replace('data', 'item')).strip()])
-        df+=1
-
-    depth = [0]
-    strings=[[]]
-    last=' '
-
-    for s in raw_results:
-        s=s.strip()
-        if s=='': last=' ' #strings[-1].append('\n')
-        elif s[0]=='p':
-            strings[-1].append('<p><br></p>'*len(s))
-        elif s[0]=='[':
-            depth.append(0)
-            strings.append([])
-        elif s[0]=='>' or s[0]=='=' or s[0]=='@':
-            strings[-1].append(('\n' if s[0]=='>' else '')+s[1:])
-        elif s[0]=='{':
-            strings[-1].append(LegacyTemplateHeading.parse(s))
-        elif s[0]=='+' or s[0]=='-':
-            if last=='+' or last=='\\': strings[-1][-1]=strings[-1][-1]+' '
-            strings[-1].append(s[1:]+' ')
-            depth[-1]=1
-        elif s[0]==']':
-            if depth.pop()==0: nul = strings.pop()
-            else: depth[-1]=1
-        elif s[0]=='\\':
-            if len(s)>1: strings[-1].append(s[1:])
-        else:
-            strings[-1].append(s)
-            depth[-1]=1
-        if s!='': last=s[0]
-        else: last=' '
-        last=''
-    plain_fragments = []
-    report_fragments = []
-    for section in strings:
-        for fragment in section:
-            if isinstance(fragment, LegacyTemplateHeading):
-                plain_fragments.append(f'\n\n{fragment.title}\n')
-                report_fragments.append(f'\n\n{fragment.to_html()}\n\n')
-            else:
-                plain_fragments.append(fragment)
-                report_fragments.append(fragment)
+    fragments = legacy_record_fragments(data, fields.split('|'), field_sources or {})
+    contents, report_html = render_legacy_record_fragments(fragments)
+    data_results = [
+        [yn(data, field).strip(), yn(data, field.replace('data', 'item')).strip()]
+        for field in datafields.split('|')
+    ]
 
     year = int(yn(data, 'year', dt.now().year))
     month = int(yn(data, 'month', dt.now().month))
@@ -2136,10 +2703,10 @@ def templatedata_to_record(datastring):  # text, date, datarecords
         date = dt(year=year, month=month, day=day, hour=hour, minute=minute)
 
     record = {}
-    record['contents'] = format_legacy_record_text(plain_fragments)
+    record['contents'] = contents
     record['recorddate'] = date
     record['data']=str(data_results)
-    record['html'] = markdn(format_legacy_record_text(report_fragments).replace('\n', '  \n'))
+    record['html'] = report_html
 
 
     datarecords=[]
@@ -2427,8 +2994,7 @@ def profile():
 @app.route('/patients_list', methods=['GET', 'POST'])
 @login_required
 def patients_list():
-    patients = Patient.select().where(Patient.status==1)
-    return render_template("patients.html", patients=patients)
+    return patients()
 
 
 
@@ -2498,6 +3064,8 @@ def upload_file():
 @app.route('/uploads/<filename>')
 @login_required
 def uploaded_file(filename):
+    if Attachment.select().join(Record).where((Attachment.filename == filename) & ~Record.visible()).exists():
+        abort(404)
     # '{}-{}-{}-{}'.format(rid, code, format_datetime(dt.now(), 'file'), secure_filename(filename))
     mode=request.args.get('m', '')
     if mode=='attach':
@@ -2514,10 +3082,9 @@ def uploaded_file(filename):
 @login_required
 def load_attachment(aid):
     # '{}-{}-{}-{}'.format(rid, code, format_datetime(dt.now(), 'file'), secure_filename(filename))
-    try:
-        att=Attachment.get(id=aid)
-    except:
-        return('No such attachment')
+    att = Attachment.select().join(Record).where((Attachment.id == aid) & Record.visible()).first()
+    if att is None:
+        abort(404)
     mode=request.args.get('m', '')
     if mode=='attach':
         filename=oldfilename(att.filename)
@@ -2530,7 +3097,9 @@ def load_attachment(aid):
 @app.route('/deleteattachment/<aid>', methods=['GET', 'POST'])
 @login_required
 def delete_attachment(aid):
-    att=Attachment.get(id=aid)
+    att = Attachment.select().join(Record).where((Attachment.id == aid) & Record.visible()).first()
+    if att is None:
+        abort(404)
     record=att.record
     if g.doctor.id==record.author.id:
         att.delete_instance()
@@ -2707,7 +3276,7 @@ def markup(html):
 
 def numofpatients(wid):
     wrd=Ward.get((Ward.id==wid) & (Ward.active))
-    return len(Status.select().where((Status.ward==wrd) & (Status.status=='admitted')))
+    return Status.for_active_patients().where((Status.ward==wrd) & (Status.status=='admitted')).count()
 
 def beddays(from_d, to_d=dt(1978,7,18)):
     if to_d==dt(1978,7,18): to_d=dt.now()
@@ -2722,14 +3291,16 @@ def insertrecord():
     if not doc or not doc.active or not check_password(doc.passwordhash, content.get('password', '')):
         abort(401)
     try:
-        patient = Patient.get_by_id(content['patient_id'])
+        patient = Patient.active().where(Patient.id == content['patient_id']).get()
         recorddate = dt.fromisoformat(content['recorddate'])
         fields = {key: str(content.get(key, '')) for key in ['title', 'sort', 'contents', 'data', 'html']}
+        fields['sort'] = ordinary_record_sort(fields['sort'])
         fields['html'] = clean_report_html(fields['html'])
     except (KeyError, ValueError, Patient.DoesNotExist):
         abort(400, 'Invalid patient or record date')
     with db.atomic():
-        if Record.select().where((Record.patient == patient) & (Record.author == doc) & (Record.recorddate == recorddate)).exists():
+        if Record.select().where((Record.patient == patient) & (Record.author == doc) &
+                                 (Record.recorddate == recorddate) & (Record.sort != PATIENT_SUMMARY_SORT)).exists():
             abort(409, 'A record already exists for this patient, author and date; no records were deleted')
         Record.create(**fields, patient=patient, recorddate=recorddate, created=dt.now(), modified=dt.now(), author=doc)
     return str(patient.id), 201
@@ -2763,24 +3334,24 @@ def echodata_from_echoview():
         name=(ns+' xxx xxx').split(' ')[1]
         fathername=(ns+' xxx xxx').split(' ')[2]
 
-    pts = Patient.select().where((Patient.surname.iregexp(surname)) &
+    pts = Patient.active().where((Patient.surname.iregexp(surname)) &
                                      (Patient.name.iregexp(name)) &
                                      (Patient.fathername.iregexp(fathername)))
     triple=len(pts)
     if (len(pts)==0):
-        pts = Patient.select().where(((Patient.surname.iregexp(surname)) &
+        pts = Patient.active().where(((Patient.surname.iregexp(surname)) &
                                      (Patient.name.iregexp(name)) |
                                          ((Patient.surname.iregexp(surname)) &
                                      (Patient.fathername.iregexp(fathername))) |
                                          ((Patient.name.iregexp(name)) &
                                      (Patient.fathername.iregexp(fathername)))))
     if (len(pts)>1):                 # if more than one match, select by DOB
-        pts1 = Patient.select().where((Patient.dob==dt.strptime(dob, '%Y-%m-%d')))
+        pts1 = Patient.active().where((Patient.dob==dt.strptime(dob, '%Y-%m-%d')))
         pts0=[p for p in pts if p in pts1]
         pts=pts0
 
     if (len(pts)==0):                 # check for latin names
-        pts=Patient.select().where(((Patient.name==(fio+' xxx xxx').split(' ')[1]) &
+        pts=Patient.active().where(((Patient.name==(fio+' xxx xxx').split(' ')[1]) &
                                     (Patient.surname==fio.split(' ')[0])))
 
     fios=[[' '.join([pt.surname, pt.name, pt.fathername]), pt.dob, pt.id] for pt in pts]

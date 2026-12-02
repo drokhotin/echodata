@@ -1,4 +1,5 @@
 {% extends "basic-0.html" %}
+{% from "remove_item.html" import remove_item %}
 
 
 {% block title %}{{ app_title }} {% endblock %}
@@ -82,6 +83,7 @@
 </script>
 
 Автор: {{ record.author.name }} {{ record.author.surname }}
+{% if can_remove %}{{ remove_item(url_for('remove_record', rid=record.id), leave_frame=true) }}{% endif %}
 <span id='buttons'>
 {% if record.versions|length > 0 %}
    <a class="w3-button w3-teal" href={{ url_for('version', rid=record.id) }}>Версия:

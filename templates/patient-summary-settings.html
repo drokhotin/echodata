@@ -1,0 +1,43 @@
+{% extends "basic-0.html" %}
+{% block title %}{{ app_title }} · Поля общих сведений{% endblock %}
+{% block content %}
+<main class="w3-container" style="max-width:60em">
+    <h2>Поля общих сведений</h2>
+    {% if saved %}<p role="status">Настройки сохранены.</p>{% endif %}
+    <p>Скрытые поля исчезают из формы и поиска. Введённые значения и история сохраняются.</p>
+    <form method="post">
+        <input type="hidden" name="action" value="save">
+        <input type="hidden" name="schema_version" value="{{ schema_version }}">
+        <div class="w3-responsive">
+            <table class="w3-table w3-striped">
+                <thead><tr><th>Название поля</th><th>Тип</th><th>Показывать</th></tr></thead>
+                <tbody>
+                    {% for field in fields %}
+                    <tr>
+                        <td><input class="w3-input w3-border" name="label_{{ field.key }}" value="{{ field.label }}"
+                                   aria-label="Название поля «{{ field.label }}»" maxlength="120" required></td>
+                        <td>{{ field_types[field.kind] }}</td>
+                        <td><input type="checkbox" class="w3-check" name="active" value="{{ field.key }}"
+                                   aria-label="Показывать поле «{{ field.label }}»" {% if field.active %}checked{% endif %}></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p><button class="w3-button w3-green" type="submit">Сохранить поля</button></p>
+    </form>
+    <form method="post" class="w3-section">
+        <input type="hidden" name="action" value="add">
+        <input type="hidden" name="schema_version" value="{{ schema_version }}">
+        <p><label for="new-summary-label">Название нового поля</label>
+           <input id="new-summary-label" class="w3-input w3-border" name="label" maxlength="120" required></p>
+        <p><label for="new-summary-kind">Тип поля</label>
+           <select id="new-summary-kind" class="w3-select w3-border" name="kind">
+               {% for kind, label in field_types.items() %}
+               <option value="{{ kind }}">{{ label }}</option>
+               {% endfor %}
+           </select></p>
+        <button class="w3-button w3-green" type="submit">Добавить поле</button>
+    </form>
+</main>
+{% endblock %}

@@ -1,7 +1,7 @@
 {% extends "basic-0.html" %}
 {% set active_page = "cmes" %}
 
-{% block title %}{{ app_title }}: завести нового пациента{% endblock %}
+{% block title %}{{ app_title }} · Данные пациента{% endblock %}
 {% block head %}
     {{ super() }}
 
@@ -10,12 +10,13 @@
 <div class='w3-container'>
 
 <form method="post" onsubmit="return confirm('Вы точно хотите изменить данные?')">
-    <p>Фамилия:
-    <p><input type=text name=surname  style="width:50%" value="{{ patient.surname }}">
-    <p>Имя:
-    <p><input type=text name=name  style="width:50%" value="{{ patient.name }}">
-    <p>Отчество:
-    <p><input type=text name=fathername value="{{ patient.fathername }}" style="width:50%">
+    {% if not can_edit_name %}<p>ФИО может изменить администратор.</p>{% endif %}
+    {% for field, label in [('surname', 'Фамилия'), ('name', 'Имя'), ('fathername', 'Отчество')] %}
+    <p><label for="patient-{{ field }}">{{ label }}</label><br>
+       <input id="patient-{{ field }}" type="text" {% if can_edit_name %}name="{{ field }}"{% else %}readonly{% endif %}
+              style="width:50%" value="{{ patient|attr(field) }}" maxlength="255">
+    </p>
+    {% endfor %}
     <p>Дата рождения: {{ date_form|safe }}
     <p>Пол:  <input type="radio" name=sex value=м {{ 'checked="checked"' if patient.sex=='м' }}>&nbsp; М &nbsp;
     <input type="radio" name=sex value=ж {{ 'checked="checked"' if patient.sex=='ж' }}>&nbsp; Ж

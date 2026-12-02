@@ -8,7 +8,7 @@
 {% endblock %}
 
 {% block index %}
-<form method="get" class="w3-container w3-card-4 w3-light-grey w3-text-green w3-margin">
+<form method="post" action="{{ url_for('patients') }}" class="w3-container w3-card-4 w3-light-grey w3-text-green w3-margin">
 <h2 class="w3-center">Поиск</h2>
 
 <div class="w3-row w3-section">
@@ -32,12 +32,29 @@
     </div>
 </div>
 
+{% if summary_fields %}
+<div class="w3-section">
+  <label for="summary-query">По общим сведениям</label>
+  <input id="summary-query" class="w3-input w3-border" name="summary_query" type="search"
+         placeholder="Текст, дата или ФИО врача" value="{{ summary_query }}">
+  <label for="summary-field" class="w3-small">Поле поиска</label>
+  <select id="summary-field" class="w3-select w3-border" name="summary_field">
+    <option value="">Все поля</option>
+    {% for field in summary_fields %}
+    <option value="{{ field.key }}" {% if summary_field == field.key %}selected{% endif %}>{{ field.label }}</option>
+    {% endfor %}
+  </select>
+</div>
+{% endif %}
 
 <button class="w3-button w3-block w3-section w3-green w3-ripple w3-padding">Найти</button>
 
 </form>
 
 <div class="w3-container">
+{% if show_visit_search %}
+<a href="{{ url_for('next_visits') }}" class="w3-button w3-block w3-section w3-light-grey w3-border">По дате следующего визита</a>
+{% endif %}
 <a href="{{ url_for('newpatient') }}" id="new"></a>
 <button type="button" class="w3-button w3-block w3-section w3-green w3-ripple w3-padding" onclick="document.getElementById('new').click()">Завести нового пациента</button>
 </div>
@@ -49,6 +66,9 @@
 
 <div class="w3-container">
 
+{% if search_error %}
+<p role="alert">Выбранное поле недоступно. Выберите другое поле поиска.</p>
+{% endif %}
 
 <table class="w3-table w3-striped w3-hoverable">
 

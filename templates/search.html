@@ -64,7 +64,7 @@
 <div class="w3-row w3-section">
   <div class="w3-col" style="width:50px"><i class="w3-xxlarge"></i></div>
     <div class="w3-rest">
-      После: <input class="w3-input w3-border" name="after" type="date" placeholder="После:" value='1900-01-01'>
+      После: <input class="w3-input w3-border" name="after" type="date" placeholder="После:" value="{{ after }}">
     </div>
 </div>
 
@@ -72,7 +72,7 @@
 <div class="w3-row w3-section">
   <div class="w3-col" style="width:50px"><i class="w3-xxlarge"></i></div>
     <div class="w3-rest">
-      До: <input class="w3-input w3-border" name="before" type="date" placeholder="До:" value='2100-01-01'>
+      До: <input class="w3-input w3-border" name="before" type="date" placeholder="До:" value="{{ before }}">
     </div>
 </div>
 
@@ -81,7 +81,7 @@
     
       <label> <input  name="recs" value=1 type="checkbox" {{ "checked" if recs == "1" }}> записи </label>
       <label> <input  name="csvs" value="on" type="checkbox" {{ "checked" if csvs == "on" }}> CSV </label>
-    |{{ csvs }}|
+      <label> <input  name="mds" value="on" type="checkbox" {{ "checked" if mds == "on" }}> MD </label>
 </div>
 
 

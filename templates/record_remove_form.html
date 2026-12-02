@@ -1,0 +1,4 @@
+<form method="post" action="{{ url_for('remove_record', rid=record.id) }}" target="_top"
+      class="w3-show-inline-block noprint" onsubmit="return confirm('Удалить запись?')">
+    <button class="w3-button w3-red" type="submit">Удалить</button>
+</form>

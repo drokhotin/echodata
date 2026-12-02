@@ -1,0 +1,60 @@
+{% extends "basic-0.html" %}
+{% block title %}{{ app_title }} · Архив пациентов{% endblock %}
+{% block content %}
+<main class="w3-container">
+    <h2>Архив пациентов</h2>
+    <nav aria-label="Статус пациентов" class="w3-bar w3-light-grey">
+        {% for view, label, selected in [('archived', 'В архиве', archived), ('active', 'Активные', not archived)] %}
+        <a href="{{ url_for('patient_archive', view=view, surname=surname) }}"
+           class="w3-bar-item w3-button{% if selected %} w3-dark-grey{% endif %}"
+           {% if selected %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+    </nav>
+    {% if result == 'archive' %}<p role="status">Пациент перенесён в архив.</p>
+    {% elif result == 'restore' %}<p role="status">Пациент восстановлен.</p>{% endif %}
+    {% set current_view = 'archived' if archived else 'active' %}
+    <form method="get" class="w3-section">
+        <input type="hidden" name="view" value="{{ current_view }}">
+        <label for="patient-surname">Фамилия</label>
+        <input id="patient-surname" name="surname" type="search" value="{{ surname }}" class="w3-border w3-padding">
+        <button type="submit" class="w3-button w3-light-grey">Найти</button>
+    </form>
+    {% if patients %}
+    <div class="w3-responsive">
+        <table class="w3-table w3-striped">
+            <thead>
+                <tr><th>ФИО</th><th>Дата рождения</th><th>№ пациента</th><th>Действие</th></tr>
+            </thead>
+            <tbody>
+                {% for patient in patients %}
+                <tr>
+                    <td>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</td>
+                    <td>{{ patient.dob|datetime('date') }}</td>
+                    <td>{{ patient.id }}</td>
+                    <td><a class="w3-button w3-border"
+                           href="{{ url_for('change_patient_archive_status', pid=patient.id,
+                                            action='restore' if archived else 'archive', surname=surname, page=page) }}">
+                        {{ 'Восстановить' if archived else 'Перенести в архив' }}
+                    </a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Пациенты не найдены.</p>
+    {% endif %}
+    {% if page > 1 or has_next %}
+    <nav aria-label="Страницы списка" class="w3-section">
+        {% if page > 1 %}
+        <a class="w3-button w3-border"
+           href="{{ url_for('patient_archive', view=current_view, surname=surname, page=page-1) }}">Назад</a>
+        {% endif %}
+        {% if has_next %}
+        <a class="w3-button w3-border"
+           href="{{ url_for('patient_archive', view=current_view, surname=surname, page=page+1) }}">Далее</a>
+        {% endif %}
+    </nav>
+    {% endif %}
+</main>
+{% endblock %}

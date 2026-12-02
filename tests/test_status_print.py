@@ -29,7 +29,7 @@ def test_saved_status_renders_template_sections_as_headings(client, patient):
     assert reopened.status_code == 200
     assert '<h3><a name="tit1">A — Оценка состояния: &quot;контроль&quot; &lt; 5</a></h3>' in reopened.text
     small_plan = '<h3 class="status-heading-small">P — План</h3>'
-    assert """<h3 class='status-heading-small'><a name="tit2">P — План</a></h3>""" in reopened.text
+    assert '<h3 class="status-heading-small"><a name="tit2">P — План</a></h3>' in reopened.text
     assert '/static/css/status-headings.css' in reopened.text
 
     printed = client.get(f'/printstatus/{status.id}')
@@ -40,6 +40,21 @@ def test_saved_status_renders_template_sections_as_headings(client, patient):
     assert printed.text.index('Текст оценки') < printed.text.index(small_plan)
     assert '<p>Текст плана</p>' in printed.text
     assert '<h3>' not in e.templatedata_to_record(saved_data)['contents']
+
+    config = e.Config.get(e.Config.default)
+    config.hospital = 'Название клиники для печати'
+    config.ward = 'Название подразделения для печати'
+    config.footer = '<p>Нижний колонтитул</p>'
+    config.save(only=[e.Config.hospital, e.Config.ward, e.Config.footer])
+    prescriptions = client.get(f'/wardprintrx/{ward.id}')
+    assert prescriptions.status_code == 200 and patient.surname in prescriptions.text
+    assert config.hospital not in prescriptions.text and config.ward not in prescriptions.text
+    assert config.footer in prescriptions.text
+
+    config.head = '<p>Настраиваемая шапка</p>'
+    config.save(only=[e.Config.head])
+    assert config.head not in client.get(f'/wardprintrx/{ward.id}').text
+    assert config.head in client.get(f'/printstatus/{status.id}').text
 
 
 def test_status_completion_adds_patient_records_and_draft_saves_do_not(client, patient):

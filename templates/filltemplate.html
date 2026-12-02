@@ -3,10 +3,10 @@
 
 {% block title %}{{ app_title }}: {{ patient.surname }} {{ patient.name }} {{ patient.fathername }} {% endblock %}
 {% block style %}
-{% if richtext %}<link rel="stylesheet" href="/static/css/legacy-editor.css">{% endif %}
+{% if richtext or has_rich_fields %}<link rel="stylesheet" href="/static/css/legacy-editor.css">{% endif %}
 {% endblock %}
 {% block script %}
-{% if richtext %}
+{% if richtext or has_rich_fields %}
 <script src="/static/scripts/nicEdit.js"></script>
 <script src="/static/scripts/legacy-editor.js"></script>
 {% endif %}
@@ -24,17 +24,21 @@
 Дата: {{ date_form|safe }} &nbsp;&nbsp;
 Время: {{ time_form|safe }} <hr>
 
-{% if richtext %}
+{% if richtext or has_rich_fields %}
 <p>{% include 'attachment_input.html' %}</p>
-<textarea name="contents" id="contents" style="width:100%;height:22em" aria-label="Текст консультации"></textarea>
-<script>bkLib.onDomLoaded(function () { initLegacyEditors(); });</script>
+{% endif %}
+{% if richtext %}
+<textarea name="contents" id="contents" data-legacy-rich style="width:100%;height:22em" aria-label="Текст консультации"></textarea>
 {% else %}
 {{ form|safe }}
+{% endif %}
+{% if richtext or has_rich_fields %}
+<script>bkLib.onDomLoaded(function () { initLegacyEditors('[data-legacy-rich]'); });</script>
 {% endif %}
 <input type="hidden" name="name" value="{{ template.title }}">
 
 <hr>
-{% if richtext %}
+{% if richtext or has_rich_fields %}
 <button class="w3-button w3-teal" type="submit" id="save">Сохранить</button>
 {% else %}
 <input type="submit" value="Отправить">

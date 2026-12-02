@@ -5,12 +5,18 @@
 
 {% block style %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/status-headings.css') }}">
+{% if has_rich_fields %}<link rel="stylesheet" href="/static/css/legacy-editor.css">{% endif %}
 {% endblock %}
 
 {% block body_attrs %} onload="selectrow('{{ status.id }}');" {% endblock %}
 
 {% block script %}
 {% if completed_record_id %}<script src="{{ url_for('static', filename='scripts/record-list.js') }}"></script>{% endif %}
+{% if has_rich_fields %}
+<script src="/static/scripts/nicEdit.js"></script>
+<script src="/static/scripts/legacy-editor.js"></script>
+<script>bkLib.onDomLoaded(function () { initLegacyEditors('[data-legacy-rich]'); });</script>
+{% endif %}
 {% endblock %}
 
 {% block head %}

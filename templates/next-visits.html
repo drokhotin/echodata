@@ -1,0 +1,49 @@
+{% extends "basic-2.html" %}
+{% set active_page = "patients" %}
+{% block title %}{{ app_title }} · Поиск по дате следующего визита{% endblock %}
+{% block index %}
+<form method="get" action="{{ url_for('next_visits') }}" class="w3-container w3-card-4 w3-light-grey w3-margin">
+    <h2>Следующий визит</h2>
+    {% if enabled %}
+    <p><label for="visit-from">С даты</label>
+       <input class="w3-input w3-border" id="visit-from" name="from" type="date" value="{{ start }}"></p>
+    <p><label for="visit-to">По дату включительно</label>
+       <input class="w3-input w3-border" id="visit-to" name="to" type="date" value="{{ end }}"></p>
+    <p><button class="w3-button w3-green" type="submit">Найти</button></p>
+    <p>
+        <a class="w3-button w3-border" href="{{ url_for('next_visits', to=yesterday.isoformat()) }}">До сегодня</a>
+        <a class="w3-button w3-border"
+           href="{{ url_for('next_visits', to=month_end.isoformat(), **{'from': month_start.isoformat()}) }}">Этот месяц</a>
+    </p>
+    {% endif %}
+    <p><a href="{{ url_for('patients') }}">К списку пациентов</a></p>
+</form>
+{% endblock %}
+{% block content %}
+<main class="w3-container">
+    {% if not enabled %}
+    <p>Поле «Дата следующего визита» скрыто в настройках общих сведений.</p>
+    {% elif error %}
+    <p class="w3-panel w3-pale-yellow" role="alert">{{ error }}</p>
+    {% elif results is not none %}
+        {% if results %}
+        <table class="w3-table w3-striped">
+            <thead><tr><th>Дата визита</th><th>Пациент</th><th>Дата рождения</th></tr></thead>
+            <tbody>
+                {% for patient, visit in results %}
+                <tr>
+                    <td>{{ visit.strftime('%d.%m.%Y') }}</td>
+                    <td><a href="{{ url_for('records', id=patient.id) }}">{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</a></td>
+                    <td>{{ patient.dob|datetime('date') }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p>Пациенты с датой следующего визита в этом диапазоне не найдены.</p>
+        {% endif %}
+    {% else %}
+    <p>Укажите одну или обе даты.</p>
+    {% endif %}
+</main>
+{% endblock %}

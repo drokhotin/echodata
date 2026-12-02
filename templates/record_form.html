@@ -201,6 +201,7 @@
                 </button>
                 <button class = "w3-bar-item w3-button  w3-blue" type="submit" id="save">Сохранить данные</button>
          </form>
+{% if can_remove %}{% include 'record_remove_form.html' %}{% endif %}
 
 <script>
 

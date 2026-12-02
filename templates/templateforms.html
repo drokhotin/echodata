@@ -1,5 +1,6 @@
 {% extends "basic-0.html" %}
 {% from "template_author.html" import template_author %}
+{% from "remove_item.html" import remove_item %}
 {% set active_page = "cmes" %}
 
 {% block title %}{{ app_title }}: список шаблонов{% endblock %}
@@ -13,7 +14,7 @@
 <p><a class="w3-button w3-green" href="{{ url_for('newtemplateform', id=0) }}">Создать новый шаблон</a></p>
 
 <table class="w3-table w3-hoverable w3-striped">
-<thead><tr><th>№</th><th>Название формы</th><th>Версия</th><th>Комментарий</th><th>Автор</th><th>Файл</th></tr></thead>
+<thead><tr><th>№</th><th>Название формы</th><th>Версия</th><th>Комментарий</th><th>Автор</th><th>Файл</th><th></th></tr></thead>
 {% for templateform in templateforms %}
 
     <tr>
@@ -40,6 +41,7 @@
             <a href="{{ url_for('uploaded_file', filename=templateform.xlsx_file, m='attach') }}"> 
             {{ templateform.xlsx_file|oldfilename }}</a>
         </td>
+        <td>{% if templateform.author_id == g.doctor.id %}{{ remove_item(url_for('remove_template_form', template_id=templateform.id)) }}{% endif %}</td>
         
     </tr>
 

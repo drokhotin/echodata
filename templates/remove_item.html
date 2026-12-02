@@ -1,0 +1,6 @@
+{% macro remove_item(action, leave_frame=false) %}
+<form method="post" action="{{ action }}" {% if leave_frame %}target="_top"{% endif %}
+      class="w3-show-inline-block noprint" onsubmit="return confirm('Удалить?')">
+    <button class="w3-button w3-red" type="submit">Удалить</button>
+</form>
+{% endmacro %}

@@ -1,5 +1,6 @@
 {% extends "basic-0.html" %}
 {% from "print_header.html" import print_header %}
+{% from "remove_item.html" import remove_item %}
 
 {% block title %} {% endblock %}
 
@@ -279,6 +280,7 @@ tfoot.report-footer {
 </table>
              </div>
 <button onclick="window.print()" class="w3-button w3-green noprint">Распечатать</button>                 
+{% if can_remove %}{{ remove_item(url_for('remove_record', rid=record.id), leave_frame=true) }}{% endif %}
 <a href="{{ url_for('record', rid=record.id, n='new') }}" class="w3-button w3-green noprint">Редактировать</a>
     {% if record.versions|length > 0 %}
        <a class="w3-button w3-teal noprint" href={{ url_for('version', rid=record.id) }}>Версия:

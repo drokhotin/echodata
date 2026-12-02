@@ -1,0 +1,76 @@
+{% extends "basic-0.html" %}
+{% from "template_author.html" import template_author %}
+{% block title %}{{ app_title }} · Общие сведения{% endblock %}
+{% block content %}
+<main class="w3-container" style="max-width:60em">
+    <h2>Общие сведения</h2>
+    <p>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</p>
+    {% if schema_conflict %}
+    <p class="w3-panel w3-pale-yellow" role="alert">
+        Настройки полей изменились. Ваши сведения пока не сохранены.
+        <a href="{{ url_for('patient_summary', pid=patient.id) }}" target="_blank" rel="noopener">Открыть актуальные сведения</a>
+    </p>
+    {% elif conflict %}
+    <p class="w3-panel w3-pale-yellow" role="alert">
+        Другой пользователь сохранил изменения. Ваш текст пока не сохранён.
+        <a href="{{ url_for('patient_summary', pid=patient.id) }}" target="_blank" rel="noopener">Открыть сохранённые сведения</a>
+    </p>
+    {% elif saved %}<p role="status">Сведения сохранены.</p>{% endif %}
+    {% if active_fields %}
+    <form method="post">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <input type="hidden" name="schema_version" value="{{ schema_version }}">
+        {% for field in active_fields %}
+        {% set name = 'doctor' if field.key == 'doctor_id' else field.key %}
+        {% set value = summary.get(field.key) %}
+        <p><label for="{{ name }}">{{ field.label }}</label>
+            {% if field.kind == 'text' %}
+            <textarea class="w3-input w3-border" id="{{ name }}" name="{{ name }}"
+                      rows="3" maxlength="3000">{{ value or '' }}</textarea>
+            {% elif field.kind == 'date' %}
+            <input id="{{ name }}" name="{{ name }}" type="date" value="{{ value or '' }}">
+            {% else %}
+            <select class="w3-select" id="{{ name }}" name="{{ name }}">
+                <option value="">Не указан</option>
+                {% if value and value not in doctors %}<option value="{{ value }}" selected>Пользователь № {{ value }}</option>{% endif %}
+                {% for doctor in doctors.values() if doctor.active or doctor.id == value %}
+                <option value="{{ doctor.id }}" {% if value == doctor.id %}selected{% endif %}>
+                    {{ template_author(doctor) }}
+                </option>
+                {% endfor %}
+            </select>
+            {% endif %}
+        </p>
+        {% endfor %}
+        <button class="w3-button w3-green" type="submit">Сохранить</button>
+    </form>
+    {% else %}
+    <p>Нет полей для заполнения.</p>
+    {% endif %}
+    {% if entry %}
+    <p class="w3-text-grey">Обновлено {{ entry.modified|datetime('medium') }} · {{ template_author(entry.author) }}</p>
+    {% endif %}
+    {% if history %}
+    <details class="w3-margin-bottom">
+        <summary style="cursor:pointer">История правок ({{ history|length }})</summary>
+        {% for version, values in history %}
+        <details class="w3-panel w3-border">
+            <summary style="cursor:pointer">Версия {{ version.version }} · {{ version.modified|datetime('medium') }}
+                · {{ values.get('_editor', 'Автор не указан') }}</summary>
+            <dl>
+                {% for field in fields if field.active or values.get(field.key) %}
+                {% set value = values.get(field.key) %}
+                <dt><strong>{{ field.label }}</strong></dt>
+                <dd style="white-space:pre-wrap;overflow-wrap:anywhere">{% if field.kind == 'doctor' and value %}
+                    {% if value in doctors %}{{ template_author(doctors[value]) }}
+                    {% else %}Пользователь № {{ value }}{% endif %}
+                    {%- else %}{{ value or '—' }}{% endif -%}
+                </dd>
+                {% endfor %}
+            </dl>
+        </details>
+        {% endfor %}
+    </details>
+    {% endif %}
+</main>
+{% endblock %}

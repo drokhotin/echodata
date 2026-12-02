@@ -1,6 +1,14 @@
-# Эходата 4.1
+# Эходата 4.2
 
 This version builds on upstream commit `a905d0b` and keeps the Russian reporting interface and Excel-defined forms. It adds access controls, validated DICOM conversion, safer form calculations, and Docker Compose deployment with MariaDB. See [REVIEW.md](REVIEW.md) for the findings, verification performed, and remaining limits.
+
+## What's new in 4.2
+
+- Patient cards have shared **Общие сведения** with version history. Administrators can add, rename, and hide fields at **Настройки → Поля общих сведений**. Hidden fields retain their prior values.
+- **Пациенты** supports searching the current shared details and filtering by a range of next-visit dates. **Поиск → MD** downloads every matching record as Markdown with the patient's full name and record date in each heading.
+- Administrators can correct patient names and archive or restore cards under **Настройки → Архив пациентов**. Clinicians can still update dates of birth and other patient details. Archiving retains associated records and attachments.
+- Template owners can archive their own forms. Clinicians can archive their own records within six hours of creation, and administrators can archive any record. Archived records remain in the database.
+- Legacy templates support rich text with automatic signatures. Ward prescription printouts start with the prescription list.
 
 ## Install for one clinic
 
@@ -134,6 +142,4 @@ pytest -q
 pip-audit -r requirements.txt
 ```
 
-Node.js is needed for the generated-JavaScript regression tests; without it those tests explicitly skip. The checked-in GitHub Actions workflow runs tests, audits dependencies, builds Compose, tests login against MariaDB, and checks restart behavior. It has not been run on GitHub as part of preparing this package. Dependency pins are in `requirements.txt`; `requirements.in` records the direct dependencies. Re-resolve and audit before updating pins. Base container tags receive upstream updates; record deployed image digests in your own release inventory.
-
-No changes have been pushed to GitHub or deployed to your clinic by this work.
+Node.js is needed for the generated-JavaScript regression tests; without it those tests explicitly skip. The checked-in GitHub Actions workflow runs tests, audits dependencies, builds Compose, tests login against MariaDB, and checks restart behavior. Dependency pins are in `requirements.txt`; `requirements.in` records the direct dependencies. Re-resolve and audit before updating pins. Base container tags receive upstream updates; record deployed image digests in your own release inventory.

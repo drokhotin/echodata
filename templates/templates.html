@@ -1,5 +1,6 @@
 {% extends "basic-0.html" %}
 {% from "template_author.html" import template_author %}
+{% from "remove_item.html" import remove_item %}
 {% set active_page = "cmes" %}
 
 {% block title %}{{ app_title }}: список шаблонов{% endblock %}
@@ -13,7 +14,7 @@
 <p><a class="w3-button w3-green" href="{{ url_for('newtemplate') }}">Создать новый шаблон</a></p>
 
 <table class="w3-table w3-hoverable w3-striped">
-<thead><tr><th>Название шаблона</th><th>Комментарий</th><th>Автор</th></tr></thead>
+<thead><tr><th>Название шаблона</th><th>Комментарий</th><th>Автор</th><th></th></tr></thead>
 {% for template in templates %}
 
     <tr>
@@ -30,6 +31,7 @@
         <td>
             {{ template_author(template.author) }}
         </td>
+        <td>{% if template.author_id == g.doctor.id %}{{ remove_item(url_for('remove_template', template_id=template.id)) }}{% endif %}</td>
     </tr>
 
 {% endfor %}

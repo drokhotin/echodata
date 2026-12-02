@@ -1,0 +1,27 @@
+{% extends "basic-0.html" %}
+{% set archiving = action == 'archive' %}
+{% set title = 'Перенести пациента в архив' if archiving else 'Восстановить пациента' %}
+{% block title %}{{ app_title }} · {{ title }}{% endblock %}
+{% block content %}
+<main class="w3-container">
+    <h2>{{ title }}</h2>
+    <p><strong>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</strong><br>
+        Дата рождения {{ patient.dob|datetime('date') }} · Пациент № {{ patient.id }}</p>
+    {% if archiving %}
+    <p>Карточка исчезнет из рабочих списков. Все сведения сохранятся, и карточку можно будет восстановить из архива.</p>
+    {% if admitted %}
+    <p class="w3-panel w3-pale-yellow">У пациента есть открытая госпитализация.
+        Его карточка исчезнет из списка отделения до восстановления пациента.</p>
+    {% endif %}
+    {% else %}
+    <p>Карточка пациента снова появится в рабочих списках.</p>
+    {% endif %}
+    <form method="post">
+        <a href="{{ back_url }}" class="w3-button w3-border">Отмена</a>
+        <button type="submit" name="confirm" value="{{ action }}"
+                class="w3-button {{ 'w3-red' if archiving else 'w3-green' }}">
+            {{ 'Подтвердить перенос в архив' if archiving else 'Подтвердить восстановление' }}
+        </button>
+    </form>
+</main>
+{% endblock %}

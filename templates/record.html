@@ -1,4 +1,5 @@
 {% extends "basic-0.html" %}
+{% from "remove_item.html" import remove_item %}
 {% set active_page = "cmes" %}
 
 {% block title %}{{ app_title }} {% endblock %}
@@ -96,6 +97,7 @@
 
 </span> 
 </form>
+{% if can_remove %}{{ remove_item(url_for('remove_record', rid=record.id), leave_frame=true) }}{% endif %}
 
 
 </div>
