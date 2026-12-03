@@ -4,7 +4,8 @@ from html import unescape
 from conftest import e, login
 
 
-def test_saved_status_renders_template_sections_as_headings(client, patient):
+def test_saved_status_renders_template_sections_as_headings(client, record):
+    patient = record.patient
     doctor = e.Doctor.get(email='doctor@example.test')
     now = e.dt.now()
     assessment = 'A — Оценка состояния: "контроль" < 5'
@@ -54,7 +55,11 @@ def test_saved_status_renders_template_sections_as_headings(client, patient):
     config.head = '<p>Настраиваемая шапка</p>'
     config.save(only=[e.Config.head])
     assert config.head not in client.get(f'/wardprintrx/{ward.id}').text
-    assert config.head in client.get(f'/printstatus/{status.id}').text
+    ward_diary = client.get(f'/printstatus/{status.id}').text
+    assert config.head not in ward_diary
+    assert config.hospital not in ward_diary
+    assert config.footer in ward_diary
+    assert config.head in client.get(f'/recordprint/{record.id}').text
 
 
 def test_status_completion_adds_patient_records_and_draft_saves_do_not(client, patient):

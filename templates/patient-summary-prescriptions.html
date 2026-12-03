@@ -1,0 +1,22 @@
+{% extends "basic-0.html" %}
+{% block title %}Печать назначений{% endblock %}
+{% block style %}
+<style>
+    @page { margin: 18mm; }
+    .summary-prescriptions { margin: 1.5rem; }
+    @media print { .summary-prescriptions { margin: 0; } }
+    .summary-prescriptions h1 { font-size: 22pt; font-weight: bold; margin: 0 0 .75em; }
+    .summary-prescriptions article, .summary-prescriptions article * {
+        font-size: 18pt !important;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+    }
+</style>
+{% endblock %}
+{% block body_attrs %}onload="window.print()"{% endblock %}
+{% block content %}
+<main class="summary-prescriptions">
+    <h1>{{ patient.surname }} {{ patient.name }} {{ patient.fathername }}</h1>
+    <article>{{ prescriptions|report_html }}</article>
+</main>
+{% endblock %}

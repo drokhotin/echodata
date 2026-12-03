@@ -84,3 +84,69 @@ def test_search_uses_current_active_summaries_and_matches_dates_and_doctors(clie
     assert client.get('/patients?surname=Иванов').status_code == 200
     e.Patient.update(status=e.Patient.ARCHIVED).where(e.Patient.id == patient.id).execute()
     assert not search('латекс')
+
+
+def test_summary_editor_height_and_formatted_therapy_survive_history_and_print(client, patient):
+    summary = f'/patient/{patient.id}/summary'
+    print_path = f'{summary}/prescriptions'
+    settings = '/admin/patient-summary'
+    assert client.get(print_path).status_code == 302
+    token = login(client)
+    assert client.get(print_path).status_code == 404
+    assert 'Распечатать назначения' in client.get(summary).text
+
+    fields, _ = e.patient_summary_schema()
+    admin = e.app.test_client()
+    admin_token = login(admin, 'admin@example.test')
+    preferences = {f"label_{field['key']}": field['label'] for field in fields}
+    preferences.update(action='save', csrf_token=admin_token, schema_version=0,
+                       active=[field['key'] for field in fields], rich=['medications', 'notes'])
+    assert admin.post(settings, data=dict(preferences, rows_medications='32')).status_code == 400
+    assert admin.post(settings, data=dict(preferences, rows_medications='8', rows_notes='4')).status_code == 302
+    page = client.get(summary).text
+    assert 'rows="8"' in page and 'rows="4"' in page and 'data-summary-rich=' in page
+    assert 'scripts/patient-summary.js' in page
+
+    saved = {'csrf_token': token, 'schema_version': 1, 'revision': 0, 'summary_rich': ['medications', 'notes'],
+             'medications': '<p>Тестовая <b>терапия</b></p><img src="local.png" onerror="ignored()">',
+             'notes': '<i>Только для карточки</i>', 'allergies': 'Другие общие сведения'}
+    assert client.post(summary, data=saved).status_code == 302
+    chart = client.get(summary).text
+    assert print_path in chart and '&lt;b&gt;терапия&lt;/b&gt;' in chart and 'onerror' not in chart
+    response = client.get(print_path)
+    assert response.status_code == 200 and '<h1>Иванов Иван Иванович</h1>' in response.text
+    assert '<b>терапия</b>' in response.text and '18pt' in response.text
+    assert 'Только для карточки' not in response.text and 'Другие общие сведения' not in response.text
+    assert 'onerror' not in response.text
+    matches = client.post('/patients', data={'csrf_token': token, 'summary_query': 'ТЕСТОВАЯ ТЕРАПИЯ',
+                                            'summary_field': 'medications'})
+    assert f'/patient/{patient.id}"' in matches.text
+
+    saved.update(revision=1, medications='<div>Вторая терапия</div>')
+    assert client.post(summary, data=saved).status_code == 302
+    assert '<b>терапия</b>' in client.get(summary).text
+    assert '<b>терапия</b>' not in client.get(print_path).text
+    assert 'Вторая терапия' in client.get(print_path).text
+
+    preferences.update(schema_version=1, rich=['notes'], rows_medications='8', rows_notes='4')
+    assert admin.post(settings, data=preferences).status_code == 302
+    assert client.post(summary, data=dict(saved, schema_version=2, revision=2, summary_rich=['notes'],
+                                          medications='Вторая терапия')).status_code == 302
+    record = e.patient_summary_records(patient.id).get()
+    assert record.version == 2  # A plain editor opened on formatted text does not discard its formatting.
+    assert json.loads(record.data)['medications'] == {'html': '<div>Вторая терапия</div>'}
+
+
+def test_next_visit_presets_use_calendar_months(client, patient, monkeypatch):
+    login(client)
+
+    class FrozenDateTime(e.dt):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2024, 1, 31, 12, 0)
+
+    monkeypatch.setattr(e, 'dt', FrozenDateTime)
+    page = client.get(f'/patient/{patient.id}/summary').text
+    for label, date in (('Через месяц', '2024-02-29'), ('Через 3 месяца', '2024-04-30'),
+                        ('Через полгода', '2024-07-31'), ('Через год', '2025-01-31')):
+        assert f'data-visit-date="{date}">{label}</button>' in page

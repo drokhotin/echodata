@@ -10,13 +10,22 @@
         <input type="hidden" name="schema_version" value="{{ schema_version }}">
         <div class="w3-responsive">
             <table class="w3-table w3-striped">
-                <thead><tr><th>Название поля</th><th>Тип</th><th>Показывать</th></tr></thead>
+                <thead><tr><th>Название поля</th><th>Тип</th><th>Строки</th><th>Форматирование</th><th>Показывать</th></tr></thead>
                 <tbody>
                     {% for field in fields %}
                     <tr>
                         <td><input class="w3-input w3-border" name="label_{{ field.key }}" value="{{ field.label }}"
                                    aria-label="Название поля «{{ field.label }}»" maxlength="120" required></td>
                         <td>{{ field_types[field.kind] }}</td>
+                        <td>{% if field.kind == 'text' %}
+                            <input class="w3-input w3-border" type="number" min="2" max="30" step="1" required
+                                   name="rows_{{ field.key }}" value="{{ field.get('rows', default_rows) }}"
+                                   aria-label="Высота поля «{{ field.label }}» в строках">
+                        {% endif %}</td>
+                        <td>{% if field.kind == 'text' %}
+                            <input type="checkbox" class="w3-check" name="rich" value="{{ field.key }}"
+                                   aria-label="Редактор с форматированием для поля «{{ field.label }}»" {% if field.rich %}checked{% endif %}>
+                        {% endif %}</td>
                         <td><input type="checkbox" class="w3-check" name="active" value="{{ field.key }}"
                                    aria-label="Показывать поле «{{ field.label }}»" {% if field.active %}checked{% endif %}></td>
                     </tr>

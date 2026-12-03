@@ -1469,6 +1469,10 @@ PATIENT_SUMMARY_FIELD_TYPES = {
     'doctor': 'Пользователь',
 }
 PATIENT_SUMMARY_SCHEMA_LABEL = 'patient_summary_fields'
+PATIENT_SUMMARY_TEXT_ROWS = 3
+PATIENT_SUMMARY_PRESCRIPTION_FIELD = 'medications'
+PATIENT_SUMMARY_VISIT_PRESETS = ((1, 'Через месяц'), (3, 'Через 3 месяца'),
+                                (6, 'Через полгода'), (12, 'Через год'))
 
 
 def patient_summary_records(pid):
@@ -1486,10 +1490,14 @@ def lock_summary_patient(query):
 def patient_summary_schema():
     setting = (Configs.select().where(Configs.label == PATIENT_SUMMARY_SCHEMA_LABEL)
                .order_by(Configs.id.desc()).first())
-    if setting is not None:
-        return json.loads(setting.data), setting
-    return [{'key': key, 'label': label, 'kind': kind, 'active': True}
-            for key, label, kind in PATIENT_SUMMARY_DEFAULTS], None
+    fields = json.loads(setting.data) if setting is not None else [
+        {'key': key, 'label': label, 'kind': kind, 'active': True}
+        for key, label, kind in PATIENT_SUMMARY_DEFAULTS
+    ]
+    for field in fields:
+        if field['key'] == PATIENT_SUMMARY_PRESCRIPTION_FIELD:
+            field.setdefault('rich', True)
+    return fields, setting
 
 
 @app.route('/admin/patient-summary', methods=['GET', 'POST'])
@@ -1514,9 +1522,17 @@ def patient_summary_settings():
                                'kind': kind, 'active': True})
             elif action == 'save':
                 active = set(request.form.getlist('active'))
+                rich = set(request.form.getlist('rich'))
                 for field in fields:
-                    field['label'] = request.form.get(f"label_{field['key']}", '').strip()
-                    field['active'] = field['key'] in active
+                    key = field['key']
+                    field['label'] = request.form.get(f'label_{key}', '').strip()
+                    field['active'] = key in active
+                    if field['kind'] == 'text' and f'rows_{key}' in request.form:
+                        rows = request.form.get(f'rows_{key}', type=int)
+                        if rows is None or not 2 <= rows <= 30:
+                            abort(400, 'Высота поля должна быть от 2 до 30 строк.')
+                        field['rows'] = rows
+                        field['rich'] = key in rich
             else:
                 abort(400, 'Неизвестное действие.')
 
@@ -1535,11 +1551,28 @@ def patient_summary_settings():
 
     fields, setting = patient_summary_schema()
     return render_template('patient-summary-settings.html', fields=fields, field_types=PATIENT_SUMMARY_FIELD_TYPES,
-                           schema_version=setting.version if setting else 0, saved=request.args.get('saved') == '1')
+                           default_rows=PATIENT_SUMMARY_TEXT_ROWS, schema_version=setting.version if setting else 0,
+                           saved=request.args.get('saved') == '1')
 
 
 def summary_doctor_name(doctor):
     return f'{doctor.surname} {doctor.name}'.strip() or f'Пользователь № {doctor.id}'
+
+
+def summary_html(value):
+    if isinstance(value, dict):
+        return clean_report_html(value.get('html', ''))
+    return html_escape(value or '').replace('\r\n', '\n').replace('\r', '\n').replace('\n', '<br>')
+
+
+def summary_text(value):
+    if isinstance(value, dict):
+        converter = html2text.HTML2Text(bodywidth=0)
+        converter.ignore_emphasis = True
+        converter.ignore_links = True
+        converter.images_to_alt = True
+        return converter.handle(summary_html(value)).strip()
+    return value or ''
 
 
 def summary_value_matches(field, value, term, doctor_names):
@@ -1549,6 +1582,8 @@ def summary_value_matches(field, value, term, doctor_names):
         value = doctor_names.get(value, f'Пользователь № {value}')
     elif field['kind'] == 'date' and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(value)):
         value = f"{value} {'.'.join(reversed(value.split('-')))}"
+    elif isinstance(value, dict):
+        value = summary_text(value)
     return term in str(value).casefold()
 
 
@@ -1639,12 +1674,19 @@ def save_patient_summary_version(entry, values):
 def submitted_summary_values(fields):
     values = {}
     doctor_ids = set()
+    rich_fields = set(request.form.getlist('summary_rich'))
     for field in fields:
         key, kind = field['key'], field['kind']
         name = 'doctor' if key == 'doctor_id' else key
         value = request.form.get(name, '').strip()
-        if kind == 'text' and len(value) > 3000:
-            abort(400, 'Каждое текстовое поле должно содержать не более 3000 символов.')
+        if kind == 'text':
+            if field.get('rich') and key in rich_fields:
+                value = {'html': clean_report_html(value)}
+            plain = summary_text(value)
+            if len(plain) > 3000:
+                abort(400, 'Каждое текстовое поле должно содержать не более 3000 символов.')
+            if not plain.strip():
+                value = ''
         if kind == 'date' and value:
             try:
                 value = dt.strptime(value, '%Y-%m-%d').date().isoformat()
@@ -1661,6 +1703,37 @@ def submitted_summary_values(fields):
     if doctor_ids and Doctor.select().where(Doctor.id.in_(doctor_ids)).count() != len(doctor_ids):
         abort(400, 'Выберите пользователя из списка.')
     return values
+
+
+def summary_changes(previous, values):
+    changes = {}
+    for key, value in values.items():
+        old = previous.get(key, None if value is None else '')
+        if old == value:
+            continue
+        if isinstance(old, dict) and isinstance(value, str) and summary_text(old) == value:
+            continue
+        if isinstance(value, dict) and isinstance(old, str) and summary_html(old) == value['html']:
+            continue
+        changes[key] = value
+    return changes
+
+
+def summary_prescriptions_enabled(fields):
+    return any(field['key'] == PATIENT_SUMMARY_PRESCRIPTION_FIELD and field['active'] for field in fields)
+
+
+@app.get('/patient/<int:pid>/summary/prescriptions')
+@login_required
+def print_summary_prescriptions(pid):
+    patient = active_patient_or_404(pid)
+    fields, _ = patient_summary_schema()
+    entry = patient_summary_records(pid).first()
+    prescriptions = (json.loads(entry.data).get(PATIENT_SUMMARY_PRESCRIPTION_FIELD)
+                     if entry and summary_prescriptions_enabled(fields) else None)
+    if not summary_text(prescriptions).strip():
+        abort(404, 'Сохранённых назначений нет.')
+    return render_template('patient-summary-prescriptions.html', patient=patient, prescriptions=summary_html(prescriptions))
 
 
 @app.route('/patient/<int:pid>/summary', methods=['GET', 'POST'])
@@ -1687,9 +1760,9 @@ def patient_summary(pid):
             conflict = schema_conflict or submitted_revision != revision
             if not conflict and active_fields:
                 previous = json.loads(entry.data) if entry else {}
-                if entry is None or any(previous.get(key, None if value is None else '') != value
-                                        for key, value in values.items()):
-                    data = json.dumps({**previous, **values}, ensure_ascii=False)
+                changes = summary_changes(previous, values) if entry else values
+                if entry is None or changes:
+                    data = json.dumps({**previous, **changes}, ensure_ascii=False)
                     if len(data.encode()) > 60_000:
                         abort(400, 'Общие сведения превышают допустимый объём. Сократите текст.')
                     now = dt.now()
@@ -1728,9 +1801,17 @@ def patient_summary(pid):
         doctors = (Doctor.select().where((Doctor.active == 1) | Doctor.id.in_(saved_doctor_ids))
                    .order_by(Doctor.surname, Doctor.name))
         doctors_by_id = {doctor.id: doctor for doctor in doctors}
+    print_values = json.loads(entry.data) if conflict and entry else values
+    saved_prescriptions = print_values.get(PATIENT_SUMMARY_PRESCRIPTION_FIELD) if entry else None
+    today = dt.now().date()
+    visit_presets = [(label, (today + relativedelta(months=months)).isoformat())
+                     for months, label in PATIENT_SUMMARY_VISIT_PRESETS]
     return render_template('patient-summary.html', patient=patient, summary=values, entry=entry,
                            fields=fields, active_fields=active_fields, revision=revision, doctors=doctors_by_id,
                            schema_version=schema_version, schema_conflict=schema_conflict, history=history,
+                           default_rows=PATIENT_SUMMARY_TEXT_ROWS, summary_html=summary_html, summary_text=summary_text,
+                           show_prescriptions_print=summary_prescriptions_enabled(fields),
+                           visit_presets=visit_presets, has_prescriptions=bool(summary_text(saved_prescriptions).strip()),
                            saved=request.args.get('saved') == '1', conflict=conflict), 409 if conflict else 200
 
 

@@ -1,6 +1,18 @@
 {% extends "basic-0.html" %}
 {% from "template_author.html" import template_author %}
 {% block title %}{{ app_title }} · Общие сведения{% endblock %}
+{% block style %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/legacy-editor.css') }}">
+<style>
+    .summary-text, .patient-summary-form .legacy-editor-body .nicEdit-main { resize: vertical; }
+    .summary-visit-presets { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; }
+</style>
+{% endblock %}
+{% block script %}
+<script defer src="{{ url_for('static', filename='scripts/nicEdit.js') }}"></script>
+<script defer src="{{ url_for('static', filename='scripts/legacy-editor.js') }}"></script>
+<script defer src="{{ url_for('static', filename='scripts/patient-summary.js') }}"></script>
+{% endblock %}
 {% block content %}
 <main class="w3-container" style="max-width:60em">
     <h2>Общие сведения</h2>
@@ -17,18 +29,26 @@
     </p>
     {% elif saved %}<p role="status">Сведения сохранены.</p>{% endif %}
     {% if active_fields %}
-    <form method="post">
+    <form method="post" class="patient-summary-form">
         <input type="hidden" name="revision" value="{{ revision }}">
         <input type="hidden" name="schema_version" value="{{ schema_version }}">
         {% for field in active_fields %}
         {% set name = 'doctor' if field.key == 'doctor_id' else field.key %}
         {% set value = summary.get(field.key) %}
-        <p><label for="{{ name }}">{{ field.label }}</label>
+        <div class="w3-section"><label id="{{ name }}-label" for="{{ name }}">{{ field.label }}</label>
             {% if field.kind == 'text' %}
-            <textarea class="w3-input w3-border" id="{{ name }}" name="{{ name }}"
-                      rows="3" maxlength="3000">{{ value or '' }}</textarea>
+            <textarea class="summary-text w3-input w3-border" id="{{ name }}" name="{{ name }}"
+                      rows="{{ field.get('rows', default_rows) }}" maxlength="3000"
+                      {% if field.rich %}data-summary-rich="{{ summary_html(value) }}"{% endif %}>{{ summary_text(value) }}</textarea>
             {% elif field.kind == 'date' %}
             <input id="{{ name }}" name="{{ name }}" type="date" value="{{ value or '' }}">
+            {% if field.key == 'next_visit' %}
+            <div class="summary-visit-presets" role="group" aria-labelledby="{{ name }}-label">
+                {% for label, date in visit_presets %}
+                <button class="w3-button w3-border w3-small" type="button" data-visit-date="{{ date }}">{{ label }}</button>
+                {% endfor %}
+            </div>
+            {% endif %}
             {% else %}
             <select class="w3-select" id="{{ name }}" name="{{ name }}">
                 <option value="">Не указан</option>
@@ -40,9 +60,17 @@
                 {% endfor %}
             </select>
             {% endif %}
-        </p>
+        </div>
         {% endfor %}
         <button class="w3-button w3-green" type="submit">Сохранить</button>
+        {% if show_prescriptions_print %}
+        {% if has_prescriptions %}
+        <a class="w3-button w3-border" href="{{ url_for('print_summary_prescriptions', pid=patient.id) }}"
+           target="_blank" rel="noopener">Распечатать назначения</a>
+        {% else %}
+        <button class="w3-button w3-border" type="button" disabled title="Сначала сохраните назначения">Распечатать назначения</button>
+        {% endif %}
+        {% endif %}
     </form>
     {% else %}
     <p>Нет полей для заполнения.</p>
@@ -61,9 +89,10 @@
                 {% for field in fields if field.active or values.get(field.key) %}
                 {% set value = values.get(field.key) %}
                 <dt><strong>{{ field.label }}</strong></dt>
-                <dd style="white-space:pre-wrap;overflow-wrap:anywhere">{% if field.kind == 'doctor' and value %}
+                <dd style="overflow-wrap:anywhere;{% if value is not mapping %}white-space:pre-wrap{% endif %}">{% if field.kind == 'doctor' and value %}
                     {% if value in doctors %}{{ template_author(doctors[value]) }}
                     {% else %}Пользователь № {{ value }}{% endif %}
+                    {%- elif value is mapping %}{{ summary_html(value)|report_html }}
                     {%- else %}{{ value or '—' }}{% endif -%}
                 </dd>
                 {% endfor %}
