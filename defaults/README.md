@@ -1,4 +1,4 @@
-These defaults are installed once by `python manage.py init-db` when an active
+These defaults are installed during explicit database initialization when an active
 administrator exists. Docker runs this command automatically. Existing mappings
 and templates with the same titles are preserved. Subsequent starts preserve
 edits, disabled templates and intentional deletions.

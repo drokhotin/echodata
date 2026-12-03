@@ -1,8 +1,10 @@
 """Explicit, repeatable administration; never runs at module import."""
 import argparse
+from contextlib import contextmanager
 import getpass
 import os
 from datetime import datetime
+from hashlib import sha256
 
 
 def models(module):
@@ -38,9 +40,46 @@ def init_db(e):
     e.PrefillDraft.delete().where(e.PrefillDraft.created < datetime.now()-e.tdelta(hours=1)).execute()
 
 
+def database_state(e):
+    existing = set(e.db.get_tables())
+    if not existing:
+        return 'empty'
+    required = {model._meta.table_name for model in models(e)}
+    return 'ready' if required <= existing else 'incomplete'
+
+
+@contextmanager
+def installation_lock(e):
+    if not isinstance(e.db, e.MySQLDatabase):
+        transaction = e.db.atomic('IMMEDIATE') if isinstance(e.db, e.SqliteDatabase) else e.db.atomic()
+        with transaction:
+            yield
+        return
+    lock = sha256(f'echodata:install:{e.db.database}'.encode()).hexdigest()
+    if e.db.execute_sql('SELECT GET_LOCK(%s, 30)', (lock,)).fetchone()[0] != 1:
+        raise ValueError('Another database installation is in progress.')
+    try:
+        yield
+    finally:
+        e.db.execute_sql('SELECT RELEASE_LOCK(%s)', (lock,)).fetchone()
+
+
+def init_empty_db(e):
+    with installation_lock(e):
+        if database_state(e) != 'empty':
+            raise ValueError('First-install initialization requires an empty database. Existing tables were left intact.')
+        email = os.getenv('ADMIN_EMAIL', '').strip()
+        if '@' not in email:
+            raise ValueError('Set a valid ADMIN_EMAIL before initializing a new database.')
+        if not 12 <= len(e.secret('BOOTSTRAP_ADMIN_PASSWORD')) <= 1024:
+            raise ValueError('Set a valid bootstrap administrator password before initializing a new database.')
+        init_db(e)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['init-db', 'create-user', 'reset-password', 'validate-mapping'])
+    parser.add_argument('command', choices=['database-state', 'init-empty-db', 'init-db',
+                                            'create-user', 'reset-password', 'validate-mapping'])
     parser.add_argument('--email')
     parser.add_argument('--admin', action='store_true')
     parser.add_argument('--file')
@@ -54,7 +93,12 @@ def main():
     import echodata as e
     try:
         e.db.connect(reuse_if_open=True)
-        if args.command == 'init-db':
+        if args.command == 'database-state':
+            print(database_state(e))
+        elif args.command == 'init-empty-db':
+            init_empty_db(e)
+            print('New database initialized')
+        elif args.command == 'init-db':
             init_db(e)
             print('Database ready (existing data preserved)')
         else:
@@ -74,6 +118,8 @@ def main():
                     user.save(only=[e.Doctor.passwordhash])
                     e.Session.update(status=False).where(e.Session.whose == user).execute()
             print('User updated')
+    except ValueError as exc:
+        parser.exit(1, f'{exc}\n')
     finally:
         e.db.close()
 

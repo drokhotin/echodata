@@ -22,10 +22,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 scripts/configure.py --admin-email admin@example.test
       - run: docker compose config --quiet
-      - run: docker compose up -d --build --wait --wait-timeout 240
+      - run: sh ./install.sh --initialize-empty-db
       - run: curl --fail http://127.0.0.1:8080/healthz
       - run: python3 scripts/smoke_docker.py
-      - run: docker compose restart app && docker compose up -d --wait
+      - run: docker compose restart app && docker compose up -d --no-deps --wait app
       - run: python3 scripts/smoke_docker.py
       - if: always()
         run: docker compose logs --tail=100 && docker compose down -v

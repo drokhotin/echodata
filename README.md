@@ -23,13 +23,13 @@ chmod +x install.sh
 
 The installer asks for the administrator email, the server's LAN IPv4 address, and the PACS address/AE title. Enter the LAN address assigned to the server to allow other clinic computers to connect. The default `127.0.0.1` allows access only on the server itself. For the previously described PACS, use its actual address and configured AE title, for example `192.168.31.100`, `VALSALVA`, port `4242`. The Docker server must be able to reach the PACS.
 
-The installer generates independent random secrets, builds the application, creates the initial database/admin account, and waits for health checks. Open `http://<server-LAN-IP>:8080`. Read the initial password locally:
+The installer generates independent random secrets, builds the application, and checks the configured database. On a first installation, type `initialize` when it reports an empty database. The installer then creates the application tables and initial administrator. Open `http://<server-LAN-IP>:8080` once the health checks pass. Read the initial password locally:
 
 ```sh
 cat .secrets/bootstrap_admin_password
 ```
 
-Change that password in the profile after login. Re-running the installer does not rotate secrets or overwrite existing accounts. Existing installations require the migration procedure below, not a fresh empty database.
+Change that password in the profile after login. Re-running the installer preserves existing settings and skips initialization of an established database. Use the migration procedure below when importing an older database.
 
 The application runs as an unprivileged user under Gunicorn. Database and uploaded files use separate named volumes. The database port is not exposed to the LAN. Secrets live in `.secrets/`, protected on the host by its directory permissions, and are excluded from Git and image builds. `.env` contains deployment settings. Do not share either directory/file in a support bundle.
 
@@ -37,10 +37,20 @@ For a server without interactive prompts, generate the configuration with host P
 
 ```sh
 python3 scripts/configure.py --admin-email doctor@example.org --bind 192.168.31.50 --pacs 192.168.31.100 --aet VALSALVA
-docker compose up -d --build --wait
+./install.sh --initialize-empty-db
 ```
 
 `192.168.31.50` is an example: replace it with your server's address. Use a different `PORT` in `.env` when testing alongside the existing application.
+
+## Update an existing Docker installation
+
+From the existing checkout and Compose project, pull the version you want, then rebuild only the application:
+
+```sh
+docker compose up -d --build --no-deps --wait app
+```
+
+The app checks that the configured database already contains the required tables. An empty or incomplete schema keeps the app from starting. The update uses the existing MariaDB container and database volume.
 
 ## Configure the reports
 
@@ -87,6 +97,8 @@ docker compose exec app python manage.py reset-password --email colleague@exampl
 
 Passwords are entered interactively, not passed on the command line. Resetting a password through the CLI revokes that user's existing sessions. Legacy SHA-256 password hashes are upgraded to scrypt on successful login. Public signup and the old email link-login recovery are disabled by default; administrator-mediated recovery replaces the unsafe link-login implementation.
 
+An established installation can leave `ADMIN_EMAIL` empty if administrator access is provided by an active account with the administrator role. Clearing this setting leaves stored roles intact.
+
 Actions previously performed by GET links now show a confirmation form and require a CSRF-protected POST. Uploaded configuration files are validated before activation, and previous uploads are retained for rollback. Failed report writes roll back the report and its history together.
 
 ## Network and optional integrations
@@ -124,8 +136,8 @@ Restoration replaces database contents and can overwrite uploads. Do it only aga
 ## Migrate an existing installation
 
 1. Export the existing MySQL/MariaDB database and copy its upload directory while writes are stopped. Keep the original installation and backups intact.
-2. Bring up this version with a different port and new volumes. Set `COMPOSE_PROJECT_NAME=echodata-review` and a different `PORT` in its `.env` to keep its named volumes separate from the existing installation. Stop its app, import the old database into the new `echodata` database, and copy the uploads into `/data/uploads`. Keep the filenames referenced by existing `Configs` and `TemplateForm` rows.
-3. Start the app. `init-db` creates missing tables, including `PrefillDraft`; it does not drop existing tables or rewrite records/passwords. It is not a general schema-migration engine: compare your deployed schema with this upstream base before production migration.
+2. Set `COMPOSE_PROJECT_NAME=echodata-review` and a different `PORT` in the review installation's `.env` to keep its named volumes separate. Start its MariaDB service with `docker compose up -d --wait db`. Import the old database into that isolated `echodata` database and copy the uploads into `/data/uploads`. Keep the filenames referenced by existing `Configs` and `TemplateForm` rows.
+3. Build the image with `docker compose build app`. If the imported database needs an upgrade, compare its schema with this upstream base and explicitly run `docker compose run --rm --no-deps -T app python manage.py init-db` against the reviewed copy. This command can add missing tables, install defaults, and migrate previously saved shared patient details. Once the database is ready, run `docker compose up -d --no-deps --wait app`.
 4. Review admin accounts. `ADMIN_EMAIL` grants configured administrative access and creates an initial account only if that email is absent. Existing accounts with that email retain their current password; use the reset CLI if necessary. New session secrets invalidate old browser cookies.
 5. Correct and re-upload the configuration workbooks as described above. Check representative reports against the original measurements and compare print output, units, rounding, and reference ranges.
 6. Test backups, restore, all used workflows and the actual PACS connection before switching the clinic's users to the new port/server.

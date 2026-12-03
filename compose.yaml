@@ -34,7 +34,7 @@ services:
       DB_PASSWORD_FILE: /run/secrets/db_password
       SECRET_KEY_FILE: /run/secrets/flask_secret
       BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
-      ADMIN_EMAIL: ${ADMIN_EMAIL:?Run ./install.sh or scripts/configure.py first}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       DATA_DIR: /data
       DICOM_SERVER: ${DICOM_SERVER:-}
       DICOM_PORT: ${DICOM_PORT:-4242}
